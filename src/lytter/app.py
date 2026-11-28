@@ -45,9 +45,7 @@ DB_NAME = Path("music.db")
 # Configuration
 UPDATE_PASSWORD = os.environ.get("UPDATE_PASSWORD")
 
-app = FastAPI(
-    title="Music Stats", description="Personal music statistics dashboard"
-)
+app = FastAPI(title="Music Stats", description="Personal music statistics dashboard")
 
 # Setup templates and static files
 templates = Jinja2Templates(directory=str(_PKG_DIR / "templates"))
@@ -76,9 +74,7 @@ SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
 LISTENBRAINZ_API_URL = "https://api.listenbrainz.org/1/user/{}/listens"
 # shortcut: the algorithm name is a generated model name, recheck when ListenBrainz re-trains their similarity models
-LB_SIMILAR_ARTISTS_ALGORITHM = (
-    "session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30"
-)
+LB_SIMILAR_ARTISTS_ALGORITHM = "session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30"
 DURATION_RETRY_DAYS = 30
 LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
@@ -945,7 +941,7 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                 for item in (resp.json() or [])
                 if item.get("name") and item.get("score") is not None
             ]
-            top = max((item["score"] for item in items), default=1)
+            top = max(1, max((item["score"] for item in items), default=1))
             similar = [
                 {"artist": item["name"], "match": round(item["score"] / top, 2)}
                 for item in items[:5]
@@ -993,7 +989,9 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                     entities = entity.json().get("entities", {}).get(qid, {})
                     title = entities.get("sitelinks", {}).get("enwiki", {}).get("title")
                     if title:
-                        wiki_url = f"https://en.wikipedia.org/wiki/{quote(title, safe='')}"
+                        wiki_url = (
+                            f"https://en.wikipedia.org/wiki/{quote(title, safe='')}"
+                        )
             if wiki_url:
                 # Relations arrive percent-encoded; unquote once, then quote safely
                 title = unquote(wiki_url.rsplit("/wiki/", 1)[-1])
@@ -1024,7 +1022,9 @@ def parse_lb_listens(payload: dict) -> list[dict]:
     for listen in payload.get("payload", {}).get("listens", []):
         meta = listen.get("track_metadata") or {}
         info = meta.get("additional_info") or {}
-        artist_mbids = info.get("artist_mbids") or []
+        mapping = info.get("mbid_mapping") or {}
+        artist_mbids = info.get("artist_mbids") or mapping.get("artist_mbids") or []
+        release_mbid = info.get("release_mbid") or mapping.get("release_mbid")
         listens.append(
             {
                 "artist": meta.get("artist_name") or "",
@@ -1032,9 +1032,9 @@ def parse_lb_listens(payload: dict) -> list[dict]:
                 "track": meta.get("track_name") or "",
                 "timestamp": int(listen.get("listened_at") or 0),
                 "artist_mbid": artist_mbids[0] if artist_mbids else None,
-                "album_mbid": info.get("release_mbid"),
+                "album_mbid": release_mbid,
                 "track_mbid": info.get("recording_mbid")
-                or (info.get("mbid_mapping") or {}).get("recording_mbid"),
+                or mapping.get("recording_mbid"),
             }
         )
     return listens

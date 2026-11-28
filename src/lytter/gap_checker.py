@@ -73,7 +73,11 @@ def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
 
     while url:
         try:
-            response = requests.get(url, headers={"User-Agent": "lytter/1.0 (https://github.com/engeir/lytter)"}, timeout=30)
+            response = requests.get(
+                url,
+                headers={"User-Agent": "lytter/1.0 (https://github.com/engeir/lytter)"},
+                timeout=30,
+            )
             response.raise_for_status()
             payload = response.json()
         except Exception as e:
@@ -81,28 +85,31 @@ def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
             break
 
         listens = payload.get("payload", {}).get("listens") or []
-        if listens and listens[-1].get("listened_at", 0) < from_timestamp:
-            break
-
-        listens = payload.get("payload", {}).get("listens") or []
         for listen in listens:
             meta = listen.get("track_metadata") or {}
             info = meta.get("additional_info") or {}
-            artist_mbids = info.get("artist_mbids") or []
+            mapping = info.get("mbid_mapping") or {}
+            artist_mbids = info.get("artist_mbids") or mapping.get("artist_mbids") or []
             all_scrobbles.append(
                 {
                     "artist": meta.get("artist_name") or "",
                     "artist_mbid": artist_mbids[0] if artist_mbids else None,
                     "album": meta.get("release_name") or "",
-                    "album_mbid": info.get("release_mbid"),
+                    "album_mbid": info.get("release_mbid")
+                    or mapping.get("release_mbid"),
                     "track": meta.get("track_name") or "",
-                    "track_mbid": info.get("recording_mbid"),
+                    "track_mbid": info.get("recording_mbid")
+                    or mapping.get("recording_mbid"),
                     "timestamp": int(listen.get("listened_at") or 0),
                 }
             )
 
+        # Keep only listens inside the requested range
+        all_scrobbles = [
+            row for row in all_scrobbles if row["timestamp"] >= from_timestamp
+        ]
+
         # ListenBrainz serves pages newest first; walk back by the oldest listen
-        listens = payload.get("payload", {}).get("listens") or []
         if not listens:
             break
         oldest = min(int(li.get("listened_at") or 0) for li in listens)

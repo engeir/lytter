@@ -65,9 +65,9 @@ templates, the `music.db` schema, and the stats layer stay untouched.
 Notes on the ListenBrainz API:
 
 - `GET https://api.listenbrainz.org/1/user/{user}/listens` returns the most recent
-  listens first. Each listen holds `listened_at`, `track_name`, `artist_name`,
-  `release_name`, `artist_mbids`, `release_mbid`, `mbids`. `payload.paging_url` points
-  to the next (older) page.
+  listens first. Each listen nests names and MBIDs under `track_metadata` and
+  `track_metadata.additional_info`. The payload carries no `paging_url`; page back with
+  `max_ts = oldest_listen_ts - 1`.
 - Incremental: walk newest first, count existing rows, stop at the threshold. Same shape
   as the current loop.
 - Full: walk back by `max_ts` until a page returns no listens.
@@ -195,13 +195,14 @@ Suggested message: `feat: fetch artist tags from MusicBrainz`
 
 Notes:
 
-- Endpoint to verify first:
-  `GET https://api.listenbrainz.org/1/similarity/artist?artist_mbid={mbid}&count=5`. If
-  the path differs, find the real path in the ListenBrainz API docs and note it in a
-  code comment. Needs an artist MBID, so reuse the Task 2 lookup. Factor it into a
-  helper `find_artist_mbid(artist: str) -> str | None` in `app.py` that both tasks use.
-- Response items hold `artist_mbid` and `name` plus a score. Store
-  `{"artist": name, "match": round(score, 2)}`. Empty on failure.
+- Verified against the live API: the endpoint is
+  `GET https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids={mbid}&algorithm={session_based name}`,
+  no auth, unbounded integer scores. Needs an artist MBID, so reuse the Task 2 lookup
+  through the helper `find_artist_mbid(artist: str) -> str | None` in `app.py` that
+  Tasks 3 to 5 share.
+- Response items hold `artist_mbid`, `name`, and an integer `score`. Store
+  `{"artist": name, "match": round(score / top_score, 2)}` over the top 5. Empty on
+  failure.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -396,10 +397,17 @@ Suggested message: `chore: remove Last.fm dependencies and env vars`
 
 - No code changes.
 
-- [ ] **Step 1: Backfill**
+- [x] **Step 1: Backfill**
 
 Run: `uv run lytter-update --full` Expected: all listens from ListenBrainz land in
 `music.db`. Check the count against the ListenBrainz web page for the user.
+
+Done 2026-11-28. The walk covered 946 pages and added 370 raw listens. The local file
+turned out corrupt, so the final local state came from a fresh VPS download (quick_check
+ok, 156,863 scrobbles). A later incremental run added 3 listens (Vepsestikk, 2026-11-28
+16:34), matching the user's live playback: 156,863 to 156,866. The ListenBrainz total
+sits higher because the raw copy holds duplicates that the cleaning filters out. Run the
+cache cleanup and this update on the VPS after deploy.
 
 - [ ] **Step 2: Run the cleaning scripts**
 
@@ -430,11 +438,13 @@ Only if the verification forced a fix. Suggested message:
 **Interfaces:**
 
 - Produces:
-  `cleanup_stale_cache_entries(db_name: str, *, vacuum: bool = False) -> dict[str, int]`
-  in `src/lytter/cache_cleanup.py`. Deletes cache rows whose artist (or artist + track
-  for `track_metadata`) does not appear in `musiclibrary`. Runs `VACUUM` only on
-  request. Returns deleted counts per table.
-- CLI: dry run by default, `--execute` applies, `--vacuum` reclaims the file space.
+  `cleanup_stale_cache_entries(db_name: str, *, execute: bool = False, vacuum: bool = False) -> dict[str, int]`
+  in `src/lytter/cache_cleanup.py`. Deletes nothing by default. With `execute` it
+  removes cache rows whose artist (or artist + track for `track_metadata`) does not
+  appear in `musiclibrary`. Runs `VACUUM` only on request. Returns deleted counts per
+  table.
+- CLI: dry run by default, `--execute` applies, `--vacuum` implies `--execute` and
+  reclaims the file space.
 
 Found during Task 7: `artist_genres` and `artist_metadata` hold 1.17 million rows
 against 6,775 library artists. Run it on the VPS after deploy.

@@ -194,3 +194,104 @@ Update the plan so it matches what shipped:
 - Cache cleanup defaults to a dry run.
 - `pylast` and the old env vars are gone from source, tests, `pyproject.toml`,
   `uv.lock`, `Dockerfile.fastapi` and `deployment/`.
+
+---
+
+# Review round 2 (after `ecc4bef`)
+
+**Checked:** `main..ecc4bef`, plus `git diff 4c0fc9b..ecc4bef`. **Verdict:** Most
+findings fixed. Two items still open: one code bug that can lose listens, and the plan
+deviations.
+
+**Supersedes round 1, Important 6.** Task 7 was done manually, in this order: copy
+`music.db` to the backup, run the cleanup on `music.db`, then verify the result. The
+commit order only looks odd. The 156k-vs-189k listen difference is expected: the raw
+ListenBrainz data still holds duplicates and other junk that the cleaning filters out
+before it reaches `music.db`. No count comparison is needed. The only remaining gap is
+that the plan does not record one line saying Task 7 was run.
+
+Verification run:
+
+- `uv run pytest tests/ -q` -> 69 passed.
+- `mise exec -- hk check --from-ref main` for `ruff`, `mypy`, `pydoclint`,
+  `pydocstringformatter`, `xdoctest`, `djlint` -> all pass. `prettier` and `taplo` could
+  not run: the local mason binaries return `Permission denied`. So the `CLAUDE.md`
+  prettier failure is unverified.
+- `ruff format --check` -> 7 files would be reformatted. `app.py` and `gap_checker.py`
+  regressed from formatted at `main`. The other 5 were already unformatted at `main`.
+  `hk` runs `ruff check`, not `ruff format`, so this does not block.
+
+## Round 1 findings
+
+| Finding                                      | Status     | Note                                                                                                   |
+| -------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
+| Important 1: bio double-encoding             | Fixed      | `app.py:998-1002`. Multi-word and non-ASCII tests added.                                               |
+| Important 2: now-playing shape               | Fixed      | `app.py:1416-1423`. Age constant and stale test removed. Test mocks nested payload.                    |
+| Important 3: artist totals under track label | Fixed      | `song.html:67,73` now says "Artist listeners" / "Artist plays".                                        |
+| Important 4: config secrets                  | Fixed      | `fnox.toml` keys swapped, `.mise.toml` stale comment removed. Decryption not verified.                 |
+| Important 5: multi-scrobbler docs            | Fixed      | `deployment/multi-scrobbler.md` added.                                                                 |
+| Important 6: Task 7 evidence                 | Done       | Manual, confirmed by the user. Backup copied, cleanup run, result checked. Plan note missing.          |
+| Minor: `hk check` on `CLAUDE.md`             | Unverified | Text re-wrapped. `prettier` could not run here.                                                        |
+| Minor: `.gitignore` backup                   | Fixed      | `*.db.corrupt-backup` added.                                                                           |
+| Minor: cleanup path guard                    | Fixed      | Missing DB path returns `{}` with a message. `--vacuum` implies `--execute` and the help text says so. |
+| Minor: similar score scale                   | Fixed      | Normalised by top score (`app.py:942-952`). Test updated.                                              |
+| Minor: `test_similar_empty_cached`           | Fixed      | Now patches a callable.                                                                                |
+| Minor: `gap_checker` pagination              | Partial    | Walks by `max_ts` now, but a new early-break bug loses listens. See below.                             |
+| Minor: redundant Spotify duration call       | Fixed      | Removed.                                                                                               |
+| Minor: stale now-playing comment             | Fixed      | Removed.                                                                                               |
+| Minor: User-Agent and `mbid_mapping`         | Partial    | User-Agent added. `mbid_mapping` used only for `recording_mbid`.                                       |
+| Minor: backfill risk note                    | Open       | No `shortcut:` comment or README note about the export API.                                            |
+| Minor: formatting                            | Partial    | `app.py` and `gap_checker.py` now fail `ruff format`.                                                  |
+| Plan deviation: Task 1 pagination            | Fixed      | Plan updated.                                                                                          |
+| Plan deviation: Task 3 endpoint              | Open       | Plan line 199 still says `/1/similarity/artist`.                                                       |
+| Plan deviation: Task 8 signature             | Open       | Plan still says the function deletes by default.                                                       |
+| Unplanned `hk.pkl` zuban change              | Open       | Still present. Not addressed or justified in the plan.                                                 |
+
+## Remaining issues
+
+### Important: `gap_checker` drops the boundary page (can lose listens with `--fix`)
+
+- **Where:** `src/lytter/gap_checker.py:83-87`.
+- **Problem:** The new pre-loop break stops before processing a page when its oldest
+  listen is before `from_timestamp`. That page contains listens that are inside the
+  range, so they are dropped. Reproduced with 200 listens 100 s apart and the range
+  `5000..20000`: 2 pages fetched, 100 listens returned, 151 expected. The 51 missing
+  listens are exactly the ones on the boundary page.
+- **Why it matters:** `fill_gaps` inserts into `music.db` with `--fix`, so a large gap
+  is silently under-filled.
+- **Fix:** Delete the pre-loop break at lines 84-85. Keep the post-loop
+  `oldest <= from_timestamp` break. Remove the duplicated `listens = ...` line at 87 and
+  105, and wrap the long `requests.get` line at 76. Add a test for a range that spans
+  more than one page.
+
+### Done: Task 7 (manual, user-confirmed)
+
+- Order: copy `music.db` to `music.db.corrupt-backup`, run the cleanup on `music.db`,
+  then verify the result. The backup mtime (17:01) is before the cleanup commit (17:07),
+  so the timeline is consistent.
+- The 156,866 rows in `music.db` against 189,030 ListenBrainz listens is expected. The
+  raw ListenBrainz copy still holds duplicates and other junk, and the cleaning filters
+  them out before insert. No further count comparison is needed.
+- Remaining doc gap: add one line to the plan under Task 7 saying it was run, so the
+  next reader does not reopen this question.
+
+### Open: plan deviations
+
+- Task 3 still names the 404 endpoint. Record
+  `labs.api.listenbrainz.org/similar-artists/json` and the algorithm constant.
+- Task 8 still says `cleanup_stale_cache_entries` deletes by default. Record the
+  `execute=False` signature.
+
+### Minor
+
+- **Similar scores can still divide by zero.** `top = max(..., default=1)` returns 0
+  when every score is 0. The `ZeroDivisionError` is caught, so the row caches an empty
+  list. Use `max(1, max(...))`.
+- **`parse_lb_listens` uses `mbid_mapping` only for `recording_mbid`.** Pull
+  `artist_mbids` and `release_mbid` from it too, as the ListenBrainz docs describe.
+- **`deployment/multi-scrobbler.md` hardcodes `eirik.re`** and assumes
+  `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` env vars work for that image. Verify
+  both against the multi-scrobbler docs.
+- **`gap_checker` out-of-range rows.** The loop appends every listen on a page,
+  including ones older than `from_timestamp`. Confirm that is intended before `--fix`.
+- **`hk.pkl`:** the `zuban` swap is still unrelated to this migration.

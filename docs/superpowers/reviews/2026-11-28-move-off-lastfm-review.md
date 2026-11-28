@@ -295,3 +295,46 @@ Verification run:
 - **`gap_checker` out-of-range rows.** The loop appends every listen on a page,
   including ones older than `from_timestamp`. Confirm that is intended before `--fix`.
 - **`hk.pkl`:** the `zuban` swap is still unrelated to this migration.
+
+---
+
+# Review round 3 (after `43b5640`)
+
+**Checked:** `ecc4bef..43b5640`. **Verdict:** Happy. Everything from round 2 is fixed.
+Only documentation nits remain.
+
+Verification run:
+
+- `uv run pytest tests/ -q` -> 70 passed.
+- `hk check --from-ref ecc4bef` for `ruff`, `mypy`, `pydoclint`, `pydocstringformatter`,
+  `xdoctest` -> all pass.
+- `uv run ruff check src tests` -> pass.
+- `ruff format --check` -> 5 files, all already unformatted at `main`. `app.py` and
+  `gap_checker.py` are clean again.
+
+Round 2 status:
+
+| Round 2 finding                        | Status | Note                                                                       |
+| -------------------------------------- | ------ | -------------------------------------------------------------------------- |
+| `gap_checker` boundary page bug        | Fixed  | Early break removed. Oldest page is processed, then filtered to the range. |
+| Task 7 evidence                        | Fixed  | Plan Task 7 Step 1 has the dates, counts, and the duplicate explanation.   |
+| Plan Task 1 pagination                 | Fixed  | `max_ts = oldest_listen_ts - 1`, nested payload documented.                |
+| Plan Task 3 endpoint                   | Fixed  | Labs endpoint, unbounded scores, top-score normalisation documented.       |
+| Plan Task 8 signature                  | Fixed  | `execute=False`, dry run default, `--vacuum` implies execute.              |
+| Similar score divide by zero           | Fixed  | `max(1, max(...))`.                                                        |
+| `mbid_mapping` incomplete              | Fixed  | Artist, release, and recording MBIDs now fall back to it.                  |
+| Multi-scrobbler doc hardcoded username | Fixed  | Username removed, Spotify credentials moved to the UI step.                |
+| Redundant out-of-range listens         | Fixed  | Result filtered to `>= from_timestamp` before return.                      |
+| Formatting regression                  | Fixed  | `app.py` and `gap_checker.py` formatted.                                   |
+
+Independent check of the fix: the same 200-listen simulation that returned 100 of 151
+now returns 151 of 151.
+
+Remaining nits:
+
+- **Plan Task 7 Steps 2 and 3 are still unchecked.** The user confirms the cleanup was
+  run and the result checked. Tick them, or state they remain for the VPS.
+- **`hk.pkl` zuban swap** is still unrelated to this migration. Split it or leave it for
+  the user to accept.
+- **`prettier` and `taplo`** could not run in this environment (`Permission denied` on
+  the local binaries), so those two checks are still unverified.

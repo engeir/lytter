@@ -1,6 +1,6 @@
 [project]
 authors = [{ name = "Eirik Rolland Enger", email = "engeir@pm.me" }]
-description = "Last.fm statistics application"
+description = "Music statistics application"
 license = "MIT"
 name = "lytter"
 readme = "README.md"

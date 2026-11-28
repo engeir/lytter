@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Simple cron-friendly updater for Last.fm database."""
+"""Simple cron-friendly updater for the scrobble database."""
 
 import logging
 import sys

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from 'macros.html' import stat_card %}
 
-{% block title %}{{ track_name }} - {{ artist_name }} - Last.fm Stats{% endblock %}
+{% block title %}{{ track_name }} - {{ artist_name }} - Music Stats{% endblock %}
 
 {% block content %}
   <nav aria-label="breadcrumb">
@@ -64,14 +64,14 @@
                 {% endif %}
                 {% if track_meta.global_listeners %}
                   <div>
-                    <span class="text-muted small">Last.fm Listeners</span>
+                    <span class="text-muted small">Listeners</span>
                     <br>
                     <strong>{{ "{:,}".format(track_meta.global_listeners) }}</strong>
                   </div>
                 {% endif %}
                 {% if track_meta.global_plays %}
                   <div>
-                    <span class="text-muted small">Last.fm Plays</span>
+                    <span class="text-muted small">Plays</span>
                     <br>
                     <strong>{{ "{:,}".format(track_meta.global_plays) }}</strong>
                   </div>

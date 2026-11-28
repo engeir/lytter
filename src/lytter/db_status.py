@@ -36,7 +36,7 @@ def main():
             cursor.execute("SELECT COUNT(DISTINCT track_key) FROM musiclibrary")
             unique_tracks = cursor.fetchone()[0]
 
-        print("📊 Last.fm Database Status")
+        print("📊 Scrobble Database Status")
         print("=" * 40)
         print(f"Total scrobbles: {total_scrobbles:,}")
         print(f"Unique artists: {unique_artists:,}")

@@ -1,4 +1,4 @@
-"""Lytter - Last.fm statistics application."""
+"""Lytter - personal music statistics application."""
 
 from importlib.metadata import version
 

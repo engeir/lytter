@@ -89,6 +89,10 @@ DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
 LISTENBRAINZ_API_URL = "https://api.listenbrainz.org/1/user/{}/listens"
+# shortcut: the algorithm name is a generated model name, recheck when ListenBrainz re-trains their similarity models
+LB_SIMILAR_ARTISTS_ALGORITHM = (
+    "session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30"
+)
 DURATION_RETRY_DAYS = 30
 LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
@@ -662,6 +666,30 @@ def fetch_and_cache_lyrics(artist: str, track: str) -> None:
         )
 
 
+def find_artist_mbid(artist: str) -> str | None:
+    """Find the MusicBrainz artist MBID for an artist name.
+
+    Respects the MusicBrainz rate limit: sleeps once after the search call.
+    """
+    try:
+        url = (
+            "https://musicbrainz.org/ws/2/artist"
+            f"?query=artist:%22{quote(artist)}%22&fmt=json&limit=1"
+        )
+        resp = requests.get(
+            url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+        )
+        resp.raise_for_status()
+        artists = resp.json().get("artists") or []
+        if artists:
+            return str(artists[0]["id"])
+    except Exception:
+        pass
+    finally:
+        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+    return None
+
+
 def fetch_and_cache_artist_genres(artist: str) -> None:
     """Fetch MusicBrainz tags for an artist and cache in the database.
 
@@ -671,19 +699,9 @@ def fetch_and_cache_artist_genres(artist: str) -> None:
     tags: list[dict[str, object]] = []
     try:
         headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
-        search_url = (
-            "https://musicbrainz.org/ws/2/artist"
-            f"?query=artist:%22{quote(artist)}%22&fmt=json&limit=1"
-        )
-        search = requests.get(search_url, headers=headers, timeout=30)
-        search.raise_for_status()
-        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
-        artists = search.json().get("artists") or []
-        if artists:
-            detail_url = (
-                f"https://musicbrainz.org/ws/2/artist/{artists[0]['id']}"
-                "?inc=tags&fmt=json"
-            )
+        mbid = find_artist_mbid(artist)
+        if mbid:
+            detail_url = f"https://musicbrainz.org/ws/2/artist/{mbid}?inc=tags&fmt=json"
             detail = requests.get(detail_url, headers=headers, timeout=30)
             detail.raise_for_status()
             mb_tags = detail.json().get("tags") or []
@@ -693,8 +711,8 @@ def fetch_and_cache_artist_genres(artist: str) -> None:
                     mb_tags, key=lambda t: t.get("count") or 0, reverse=True
                 )[:10]
             ]
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Error fetching MusicBrainz tags for {artist}: {e}")
     _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
@@ -909,7 +927,7 @@ def fetch_and_cache_track_metadata(
 
 
 def fetch_and_cache_artist_metadata(artist: str) -> None:
-    """Fetch and cache artist bio and similar artists from Last.fm.
+    """Fetch and cache artist bio from Last.fm and similar artists from ListenBrainz.
 
     Always writes a row (NULLs on failure) so the page stops retrying.
     """
@@ -921,13 +939,27 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
         if raw_bio:
             # Strip HTML tags
             bio = re.sub(r"<[^>]+>", "", raw_bio).strip() or None
-        similar_items = lfm_artist.get_similar(limit=5)
-        similar = [
-            {"artist": str(s.item), "match": round(float(s.match), 2)}
-            for s in similar_items
-        ]
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Error fetching Last.fm bio for {artist}: {e}")
+    try:
+        artist_mbid = find_artist_mbid(artist)
+        if artist_mbid:
+            url = (
+                "https://labs.api.listenbrainz.org/similar-artists/json"
+                f"?artist_mbids={artist_mbid}&algorithm={LB_SIMILAR_ARTISTS_ALGORITHM}"
+            )
+            resp = requests.get(
+                url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+            )
+            resp.raise_for_status()
+            # Labs similarity scores sit on a 0-10000 scale
+            similar = [
+                {"artist": item["name"], "match": round(item["score"] / 10000, 2)}
+                for item in (resp.json() or [])[:5]
+                if item.get("name") and item.get("score") is not None
+            ]
+    except Exception as e:
+        print(f"Error fetching similar artists for {artist}: {e}")
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO artist_metadata (artist, bio, similar_artists, fetched_at) VALUES (?, ?, ?, ?)",

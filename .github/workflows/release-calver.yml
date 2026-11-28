@@ -83,7 +83,8 @@ jobs:
           LATEST_TAG="${{ steps.get_tag.outputs.latest_tag }}"
 
           # Generate changelog from last tag to HEAD, using the new version
-          CHANGELOG=$(mise x -- git-cliff --tag "$NEW_VERSION" --strip header "$LATEST_TAG..HEAD")
+          # GITHUB_TOKEN avoids 403 rate limits on the PR metadata lookup
+          CHANGELOG=$(GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" mise x -- git-cliff --tag "$NEW_VERSION" --strip header "$LATEST_TAG..HEAD")
           echo "content<<EOF" >> $GITHUB_OUTPUT
           echo "$CHANGELOG" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
@@ -237,12 +238,13 @@ jobs:
           VERSION="${{ steps.extract_version.outputs.version }}"
           PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
 
+          # GITHUB_TOKEN avoids 403 rate limits on the PR metadata lookup
           if [ -n "$PREVIOUS_TAG" ]; then
             # Generate changelog for just this release
-            CHANGELOG=$(mise x -- git-cliff --strip header "$PREVIOUS_TAG..$VERSION")
+            CHANGELOG=$(GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" mise x -- git-cliff --strip header "$PREVIOUS_TAG..$VERSION")
           else
             # First release - generate from beginning
-            CHANGELOG=$(mise x -- git-cliff --strip header --tag "$VERSION")
+            CHANGELOG=$(GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" mise x -- git-cliff --strip header --tag "$VERSION")
           fi
 
           echo "changelog<<EOF" >> $GITHUB_OUTPUT

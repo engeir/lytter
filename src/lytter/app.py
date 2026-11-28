@@ -844,12 +844,12 @@ def _relative_time(ts: int) -> str:
 def fetch_and_cache_track_metadata(
     artist: str, track: str, mbid: str | None = None
 ) -> None:
-    """Fetch and cache release date, album art, popularity, and global Last.fm stats.
+    """Fetch and cache release date, album art, popularity, and global stats.
 
     Sources tried in order:
     1. Spotify search (art, release_date, popularity) — if configured
     2. MusicBrainz MBID lookup (release_date) — if mbid provided and Spotify missed it
-    3. Last.fm (global_listeners, global_plays)
+    3. ListenBrainz (global_listeners, global_plays, artist level)
 
     Always writes a row so the page stops retrying on failure.
     """
@@ -899,13 +899,22 @@ def fetch_and_cache_track_metadata(
             pass
 
     try:
-        lfm_track = network.get_track(artist, track)
-        raw_listeners = lfm_track.get_listener_count()
-        raw_plays = lfm_track.get_playcount()
-        global_listeners = int(raw_listeners) if raw_listeners else None
-        global_plays = int(raw_plays) if raw_plays else None
-    except Exception:
-        pass
+        artist_mbid = find_artist_mbid(artist)
+        if artist_mbid:
+            resp = requests.get(
+                f"https://api.listenbrainz.org/1/stats/artist/{artist_mbid}/listeners",
+                params={"range": "all_time"},
+                headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            payload = resp.json().get("payload") or {}
+            listeners = payload.get("total_user_count")
+            plays = payload.get("total_listen_count")
+            global_listeners = int(listeners) if listeners else None
+            global_plays = int(plays) if plays else None
+    except Exception as e:
+        print(f"Error fetching ListenBrainz stats for {artist}: {e}")
 
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(

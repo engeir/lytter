@@ -44,17 +44,9 @@ def _read_similar(db, artist):
     return json.loads(row[0]) if row else None
 
 
-class _NoLastfmNetwork:
-    """Stand-in for the Last.fm network so tests make no real HTTP calls."""
-
-    def get_artist(self, name):
-        raise RuntimeError("no network in tests")
-
-
 def test_similar_mapped(test_db, monkeypatch):
     """Labs items map to artist + match, with the 0-10000 score scaled down."""
     _create_metadata_table(test_db)
-    monkeypatch.setattr("lytter.app.network", _NoLastfmNetwork())
     current_url = ""
 
     class FakeResponse:
@@ -84,7 +76,6 @@ def test_similar_mapped(test_db, monkeypatch):
 def test_similar_empty_cached(test_db, monkeypatch):
     """An artist with no MB match caches an empty similar list."""
     _create_metadata_table(test_db)
-    monkeypatch.setattr("lytter.app.network", _NoLastfmNetwork())
 
     class FakeResponse:
         def raise_for_status(self):

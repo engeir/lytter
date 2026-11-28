@@ -10,9 +10,9 @@ committing.
 
 ## Project Overview
 
-**Lytter** is a Last.fm statistics web application built with FastAPI. It fetches and
+**Lytter** is a music statistics web application built with FastAPI. It fetches and
 displays listening history, now-playing information, and various music statistics from
-Last.fm API. The app uses SQLite for database management and stores scrobbles (listening
+ListenBrainz. The app uses SQLite for database management and stores scrobbles (listening
 history) with incremental updates.
 
 ## Essential Commands
@@ -96,7 +96,8 @@ crontab -e
 
 - **Framework**: FastAPI with Jinja2 templates
 - **Database**: SQLite (music.db) - simple, file-based
-- **APIs**: Last.fm API (via pylast), Genius API (lyrics)
+- **APIs**: ListenBrainz API (listens, stats), MusicBrainz (tags, bio), Spotify (art,
+  popularity), Genius API (lyrics)
 - **Structure**: Modern src/ layout with proper packaging
 
 ### Project Structure
@@ -119,7 +120,7 @@ src/lytter/
 **Main Application** (`src/lytter/app.py`):
 
 - FastAPI app with routes for displaying stats
-- `GetScrobbles` class: Fetches scrobbles from Last.fm API
+- `GetScrobbles` class: Fetches scrobbles from ListenBrainz API
 - `CurrentStats` class: Generates Plotly visualizations
 - Database helper functions: `get_db_connection()`, `init_db()`
 
@@ -137,23 +138,26 @@ src/lytter/
 
 ### External APIs
 
-1. **Last.fm API**: Via `pylast` library
-   - Fetches scrobbles, now playing, artist/track/album stats
-   - Requires `API_KEY`, `API_SECRET`, `USER_NAME`, `PASSWORD` from environment
+1. **ListenBrainz API**: Via `requests`
+   - Fetches listens, now playing, and global artist stats
+   - Needs `LISTENBRAINZ_USER_NAME`. The optional `LISTENBRAINZ_TOKEN` raises rate
+     limits
 
-2. **Genius API**: Via `lyricsgenius` library
+2. **MusicBrainz, Spotify, and Wikipedia**: Via `requests`
+   - Tags, artist bio, album art, popularity, release dates
+   - `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` are optional
+
+3. **Genius API**: Via `lyricsgenius` library
    - Fetches song lyrics (optional)
-   - Requires `GENIUS_TOKEN` from environment
+   - Needs `GENIUS_TOKEN` from environment
 
 ## Environment Variables
 
 Required in `.env` file (see `.env.example`):
 
 ```bash
-API_KEY=your_lastfm_api_key
-API_SECRET=your_lastfm_api_secret
-USER_NAME=your_lastfm_username
-PASSWORD=your_lastfm_password
+LISTENBRAINZ_USER_NAME=your_listenbrainz_username
+LISTENBRAINZ_TOKEN=your_listenbrainz_token  # optional
 GENIUS_TOKEN=your_genius_api_token  # optional
 UPDATE_PASSWORD=password_for_db_updates
 ```

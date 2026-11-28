@@ -1,4 +1,4 @@
-"""Simple FastAPI application for Last.fm stats."""
+"""Simple FastAPI application for personal music statistics."""
 
 import datetime
 import json
@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import quote
 
-import pylast
 import requests
 import uvicorn
 from dotenv import load_dotenv
@@ -44,23 +43,10 @@ _PKG_DIR = Path(__file__).parent
 DB_NAME = Path("music.db")
 
 # Configuration
-API_KEY = os.environ.get("API_KEY", "")
-API_SECRET = os.environ.get("API_SECRET", "")
-USER_NAME = os.environ.get("USER_NAME", "")
-PASSWORD = os.environ.get("PASSWORD", "")
-PASSWORD_HASH = pylast.md5(PASSWORD) if PASSWORD else ""
 UPDATE_PASSWORD = os.environ.get("UPDATE_PASSWORD")
 
-# pylast network (will fail at runtime if env vars not set)
-network = pylast.LastFMNetwork(
-    api_key=API_KEY,
-    api_secret=API_SECRET,
-    username=USER_NAME,
-    password_hash=PASSWORD_HASH,
-)
-
 app = FastAPI(
-    title="Last.fm Stats", description="Personal Last.fm statistics dashboard"
+    title="Music Stats", description="Personal music statistics dashboard"
 )
 
 # Setup templates and static files
@@ -97,7 +83,7 @@ DURATION_RETRY_DAYS = 30
 LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
 METADATA_RETRY_DAYS = 30
-# pylast builds a new HTTP client for each call, so one call costs about a second
+# ListenBrainz builds a new HTTP client for each call, so one call costs about a second
 NOW_PLAYING_CACHE_SECONDS = 25
 
 _spotify_token: dict[str, object] = {}  # keys: access_token, expires_at
@@ -609,7 +595,7 @@ def _fetch_duration_from_mb(artist: str, track: str, mbid: str | None) -> int | 
 def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None:
     """Fetch real duration for (artist, track, mbid_or_None) pairs and cache them.
 
-    Tries MusicBrainz MBID lookup, then MusicBrainz name search, then pylast.
+    Tries MusicBrainz MBID lookup, then MusicBrainz name search, then Spotify.
     Uses INSERT OR REPLACE so retries can overwrite stale NULL entries.
     """
     with sqlite3.connect(DB_NAME) as conn:
@@ -622,8 +608,7 @@ def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None
                 if duration_ms is None:
                     duration_ms = _fetch_duration_from_mb(artist, track, mbid)
                 if duration_ms is None:
-                    raw = network.get_track(artist, track).get_duration()
-                    duration_ms = int(raw) if raw else None
+                    duration_ms = _spotify_search(artist, track) or None
             except Exception:
                 pass
             cursor.execute(
@@ -1376,17 +1361,24 @@ def get_now_playing() -> dict[str, str] | None:
 
     current_track = None
     try:
-        now_playing = network.get_user(USER_NAME).get_now_playing()
-        if now_playing:
-            current_track = {
-                "artist": str(now_playing.artist),
-                "title": str(now_playing.title),
-                "album": str(now_playing.get_album())
-                if now_playing.get_album()
-                else "Unknown",
-            }
-    except Exception:
-        pass
+        user = os.environ.get("LISTENBRAINZ_USER_NAME", "")
+        if user:
+            resp = requests.get(
+                f"https://api.listenbrainz.org/1/user/{quote(user, safe='')}/playing-now",
+                headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            listens = (resp.json().get("payload") or {}).get("listens") or []
+            if listens:
+                listen = listens[0]
+                current_track = {
+                    "artist": listen.get("artist_name") or "Unknown",
+                    "title": listen.get("track_name") or "Unknown",
+                    "album": listen.get("release_name") or "Unknown",
+                }
+    except Exception as e:
+        print(f"Error fetching now playing: {e}")
 
     _now_playing_cache["track"] = current_track
     _now_playing_cache["expires_at"] = _time.time() + NOW_PLAYING_CACHE_SECONDS

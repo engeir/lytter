@@ -4,6 +4,7 @@
 import argparse
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -13,8 +14,7 @@ from lytter.app import DB_NAME, clean_artist_name, normalize_name
 
 load_dotenv()
 
-API_KEY = os.environ.get("API_KEY")
-USER_NAME = os.environ.get("USER_NAME")
+USER_NAME = os.environ.get("LISTENBRAINZ_USER_NAME")
 
 
 def find_timestamp_gaps(hours_back=24, gap_threshold=3600):
@@ -59,60 +59,46 @@ def find_timestamp_gaps(hours_back=24, gap_threshold=3600):
 
 
 def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
-    """Fetch scrobbles from Last.fm API in a specific time range."""
-    url = "https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user={}&api_key={}&limit=200&from={}&to={}&page={}&format=json"
-
+    """Fetch listens from the ListenBrainz API in a specific time range."""
     all_scrobbles = []
-    page = 1
 
-    while True:
+    if not USER_NAME:
+        print("LISTENBRAINZ_USER_NAME is not set, cannot fetch listens")
+        return all_scrobbles
+
+    url = (
+        f"https://api.listenbrainz.org/1/user/{USER_NAME}/listens"
+        f"?min_ts={from_timestamp}&max_ts={to_timestamp}&count=100"
+    )
+
+    while url:
         try:
-            request_url = url.format(
-                USER_NAME, API_KEY, from_timestamp, to_timestamp, page
-            )
-            response = requests.get(request_url, timeout=30)
+            response = requests.get(url, timeout=30)
             response.raise_for_status()
-            data = response.json()
-
-            if "recenttracks" not in data or "track" not in data["recenttracks"]:
-                break
-
-            tracks = data["recenttracks"]["track"]
-            if not tracks:
-                break
-
-            # If it's a single track, make it a list
-            if isinstance(tracks, dict):
-                tracks = [tracks]
-
-            for track in tracks:
-                # Skip now playing
-                if "@attr" in track and track["@attr"].get("nowplaying") == "true":
-                    continue
-
-                if "date" in track:
-                    all_scrobbles.append(
-                        {
-                            "artist": track["artist"]["#text"],
-                            "artist_mbid": track["artist"]["mbid"],
-                            "album": track["album"]["#text"],
-                            "album_mbid": track["album"]["mbid"],
-                            "track": track["name"],
-                            "track_mbid": track["mbid"],
-                            "timestamp": int(track["date"]["uts"]),
-                        }
-                    )
-
-            # Check if we have more pages
-            total_pages = int(data["recenttracks"]["@attr"]["totalPages"])
-            if page >= total_pages:
-                break
-
-            page += 1
-
+            payload = response.json()
         except Exception as e:
-            print(f"Error fetching page {page}: {e}")
+            print(f"Error fetching listens: {e}")
             break
+
+        listens = payload.get("payload", {}).get("listens") or []
+        for listen in listens:
+            artist_mbids = listen.get("artist_mbids") or []
+            track_mbids = listen.get("mbids") or []
+            all_scrobbles.append(
+                {
+                    "artist": listen.get("artist_name") or "",
+                    "artist_mbid": artist_mbids[0] if artist_mbids else None,
+                    "album": listen.get("release_name") or "",
+                    "album_mbid": listen.get("release_mbid"),
+                    "track": listen.get("track_name") or "",
+                    "track_mbid": track_mbids[0] if track_mbids else None,
+                    "timestamp": int(listen.get("listened_at") or 0),
+                }
+            )
+
+        # ListenBrainz serves pages newest first; paging_url leads to older listens
+        url = payload.get("payload", {}).get("paging_url")
+        time.sleep(1)
 
     return all_scrobbles
 

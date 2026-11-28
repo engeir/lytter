@@ -6,6 +6,7 @@ import math
 import os
 import re
 import sqlite3
+import threading
 import time as _time
 import unicodedata
 from collections import Counter, OrderedDict
@@ -42,9 +43,6 @@ load_dotenv()
 _PKG_DIR = Path(__file__).parent
 DB_NAME = Path("music.db")
 
-# Configuration
-UPDATE_PASSWORD = os.environ.get("UPDATE_PASSWORD")
-
 app = FastAPI(title="Music Stats", description="Personal music statistics dashboard")
 
 # Setup templates and static files
@@ -68,6 +66,11 @@ DUPLICATE_WINDOW_SECONDS = 60
 MUSICBRAINZ_USER_AGENT = "lytter/1.0 (https://github.com/engeir/lytter)"
 # MusicBrainz rate limit: 1 req/sec
 MUSICBRAINZ_RATE_LIMIT_SECONDS = 1.1
+MUSICBRAINZ_RETRIES = 2
+MUSICBRAINZ_BACKOFF_SECONDS = 1.1
+MUSICBRAINZ_SERVER_ERROR = 500
+# One pace for all search calls: concurrent pages must not 503 each other
+_MB_SEARCH_LOCK = threading.Lock()
 MUSICBRAINZ_SEARCH_URL = "https://musicbrainz.org/ws/2/recording/"
 DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -649,22 +652,34 @@ def find_artist_mbid(artist: str) -> str | None:
 
     Respects the MusicBrainz rate limit: sleeps once after the search call.
     """
-    try:
-        url = (
-            "https://musicbrainz.org/ws/2/artist"
-            f"?query=artist:%22{quote(artist)}%22&fmt=json&limit=1"
-        )
-        resp = requests.get(
-            url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
-        )
-        resp.raise_for_status()
-        artists = resp.json().get("artists") or []
-        if artists:
-            return str(artists[0]["id"])
-    except Exception as e:
-        print(f"Error searching MusicBrainz for {artist}: {e}")
-    finally:
-        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+    url = (
+        "https://musicbrainz.org/ws/2/artist"
+        f"?query=artist:%22{quote(artist)}%22&fmt=json&limit=1"
+    )
+    for attempt in range(MUSICBRAINZ_RETRIES + 1):
+        with _MB_SEARCH_LOCK:
+            try:
+                resp = requests.get(
+                    url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+                )
+                resp.raise_for_status()
+                artists = resp.json().get("artists") or []
+            except requests.HTTPError as e:
+                status = e.response.status_code if e.response is not None else 0
+                # Retry 5xx once per attempt; 4xx errors are permanent
+                if status >= MUSICBRAINZ_SERVER_ERROR and attempt < MUSICBRAINZ_RETRIES:
+                    _time.sleep(MUSICBRAINZ_BACKOFF_SECONDS * 2**attempt)
+                    continue
+                print(f"Error searching MusicBrainz for {artist}: {e}")
+                break
+            except Exception as e:
+                print(f"Error searching MusicBrainz for {artist}: {e}")
+                break
+            else:
+                if artists:
+                    return str(artists[0]["id"])
+            finally:
+                _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     return None
 
 

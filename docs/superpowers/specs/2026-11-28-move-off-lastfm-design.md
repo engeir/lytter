@@ -32,6 +32,17 @@ through multi-scrobbler, not through Lytter.
   a backup copy of the data.
 - No UI redesign.
 
+## Data State (November 2026)
+
+- teal.fm holds the `lastfm.csv` this repo generated from the VPS `music.db`. It matches
+  the VPS database up to the export date, a few days back. This copy is clean.
+- ListenBrainz holds a raw Last.fm sync, not the CSV. It holds more listens than the
+  user wants, and the same cleaning must apply to those listens.
+- Consequence: the insert-time cleaning in `GetScrobbles` must survive the rewrite, and
+  a full backfill needs the whole-database cleaning scripts after it. If the
+  ListenBrainz copy proves too dirty, a backfill from the PDS (teal.fm records) is the
+  fallback.
+
 ## Anti-Goals (Failure Modes)
 
 - Losing scrobble history during the switch. The database and the two external copies
@@ -84,13 +95,13 @@ through multi-scrobbler, not through Lytter.
 | Track/album popularity | Last.fm    | Spotify (already in code)           |
 | Similar artists        | Last.fm    | ListenBrainz CF endpoint            |
 | Artist bio             | Last.fm    | Wikipedia via MusicBrainz relations |
-| Global listeners/plays | Last.fm    | Dropped                             |
+| Global listeners/plays | Last.fm    | ListenBrainz statistics             |
 
 ## Decisions Made by the User
 
 1. Listen store: **A** (ListenBrainz API).
-2. Metadata: keep tags, bio, art, popularity, similar artists. Drop global
-   listeners/plays.
+2. Metadata: keep tags, bio, art, popularity, similar artists, and global listeners and
+   plays. The global counts now come from ListenBrainz.
 3. Multi-scrobbler runs on the VPS (Docker).
 4. Old history: full re-import from ListenBrainz after migration completes.
 

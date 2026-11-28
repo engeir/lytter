@@ -85,6 +85,8 @@ GENRES_RETRY_DAYS = 90
 METADATA_RETRY_DAYS = 30
 # ListenBrainz builds a new HTTP client for each call, so one call costs about a second
 NOW_PLAYING_CACHE_SECONDS = 25
+# A latest listen older than this no longer counts as now playing
+NOW_PLAYING_MAX_AGE_SECONDS = 15 * 60
 
 _spotify_token: dict[str, object] = {}  # keys: access_token, expires_at
 _now_playing_cache: dict[str, object] = {}  # keys: track, expires_at
@@ -668,8 +670,8 @@ def find_artist_mbid(artist: str) -> str | None:
         artists = resp.json().get("artists") or []
         if artists:
             return str(artists[0]["id"])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Error searching MusicBrainz for {artist}: {e}")
     finally:
         _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     return None
@@ -970,6 +972,28 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                 ),
                 None,
             )
+            if not wiki_url:
+                # Many MB artists link Wikipedia through a wikidata relation
+                wikidata_url = next(
+                    (
+                        r["url"]["resource"]
+                        for r in relations
+                        if r.get("type") == "wikidata"
+                    ),
+                    None,
+                )
+                if wikidata_url:
+                    qid = wikidata_url.rsplit("/wiki/", 1)[-1]
+                    entity = requests.get(
+                        f"https://www.wikidata.org/wiki/Special:EntityData/{qid}.json",
+                        headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                        timeout=30,
+                    )
+                    entity.raise_for_status()
+                    entities = entity.json().get("entities", {}).get(qid, {})
+                    title = entities.get("sitelinks", {}).get("enwiki", {}).get("title")
+                    if title:
+                        wiki_url = f"https://en.wikipedia.org/wiki/{quote(title, safe='')}"
             if wiki_url:
                 title = wiki_url.rsplit("/wiki/", 1)[-1]
                 summary = requests.get(
@@ -1390,11 +1414,13 @@ def get_now_playing() -> dict[str, str] | None:
             listens = (resp.json().get("payload") or {}).get("listens") or []
             if listens:
                 listen = listens[0]
-                current_track = {
-                    "artist": listen.get("artist_name") or "Unknown",
-                    "title": listen.get("track_name") or "Unknown",
-                    "album": listen.get("release_name") or "Unknown",
-                }
+                listened_at = int(listen.get("listened_at") or 0)
+                if _time.time() - listened_at <= NOW_PLAYING_MAX_AGE_SECONDS:
+                    current_track = {
+                        "artist": listen.get("artist_name") or "Unknown",
+                        "title": listen.get("track_name") or "Unknown",
+                        "album": listen.get("release_name") or "Unknown",
+                    }
     except Exception as e:
         print(f"Error fetching now playing: {e}")
 

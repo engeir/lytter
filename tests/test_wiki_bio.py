@@ -16,6 +16,13 @@ URL_RELS = {
     ]
 }
 WIKI_SUMMARY = {"extract": "Radiohead are an English rock band, formed in 1985."}
+WIKIDATA_ENTITY = {
+    "entities": {
+        "Q1064925": {
+            "sitelinks": {"enwiki": {"title": "Radiohead"}},
+        }
+    }
+}
 
 
 def _create_metadata_table(db):
@@ -52,6 +59,36 @@ def test_bio_from_wikipedia(test_db, monkeypatch):
                 return WIKI_SUMMARY
             if "inc=url-rels" in current_url:
                 return URL_RELS
+            return MB_SEARCH_RESULT
+
+    def fake_get(url, *args, **kwargs):
+        nonlocal current_url
+        current_url = url
+        return FakeResponse()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    fetch_and_cache_artist_metadata("Radiohead")
+
+    assert _read_bio(test_db, "Radiohead").startswith("Radiohead are")
+
+
+def test_bio_falls_back_to_wikidata(test_db, monkeypatch):
+    """An artist with only a wikidata relation still gets a bio via enwiki."""
+    _create_metadata_table(test_db)
+    current_url = ""
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            if "en.wikipedia.org/api/rest_v1" in current_url:
+                return WIKI_SUMMARY
+            if "wikidata.org" in current_url:
+                return WIKIDATA_ENTITY
+            if "inc=url-rels" in current_url:
+                return {"relations": [{"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q1064925"}}]}
             return MB_SEARCH_RESULT
 
     def fake_get(url, *args, **kwargs):

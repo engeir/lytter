@@ -165,3 +165,4 @@ justfile
 # Backup and example files
 assets.bak/
 examples/
+lastfm.csv

@@ -59,6 +59,7 @@ dev = [
   "xdoctest>=1.1.3",
   "icecream>=2.1.3",
   "djlint>=1.36.4",
+  "zuban>=0.11.1",
 ]
 
 [tool.mypy]

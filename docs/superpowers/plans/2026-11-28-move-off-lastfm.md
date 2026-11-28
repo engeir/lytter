@@ -20,7 +20,9 @@ templates, the `music.db` schema, and the stats layer stay untouched.
 
 - Never run `git add` or `git commit`. At each commit step, stop and give the user the
   suggested command and message. The user commits.
-- All edits must pass `hk check` before a commit step.
+- All edits must pass `hk check` before a commit step. Before I suggest git steps, I run
+  `hk check`. If fixes apply automatically, I run `hk fix`. Otherwise I fix what
+  `hk check` complains about in the code.
 - Keep every existing public name: `GetScrobbles`, `fetch_and_cache_artist_genres`,
   `fetch_and_cache_artist_metadata`, `fetch_and_cache_durations`, and their signatures.
 - Keep the stored JSON formats: `artist_genres.tags` is `[{"tag": str, "weight": int}]`,

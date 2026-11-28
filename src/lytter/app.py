@@ -22,7 +22,7 @@ from rapidfuzz import fuzz, process
 try:
     import lyricsgenius as _lyricsgenius
 except ImportError:
-    _lyricsgenius = None
+    _lyricsgenius = None  # type: ignore[no-redef]
 
 try:
     import pandas as pd
@@ -86,6 +86,7 @@ MUSICBRAINZ_SEARCH_URL = "https://musicbrainz.org/ws/2/recording/"
 DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
+LISTENBRAINZ_API_URL = "https://api.listenbrainz.org/1/user/{}/listens"
 DURATION_RETRY_DAYS = 30
 LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
@@ -910,12 +911,36 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
         )
 
 
+def parse_lb_listens(payload: dict) -> list[dict]:
+    """Flatten a ListenBrainz listens payload into plain scrobble dicts.
+
+    Keys: artist, album, track, timestamp, artist_mbid, album_mbid, track_mbid.
+    Missing release data comes through as an empty album and a NULL album MBID.
+    """
+    listens = []
+    for listen in payload.get("payload", {}).get("listens", []):
+        artist_mbids = listen.get("artist_mbids") or []
+        track_mbids = listen.get("mbids") or []
+        listens.append(
+            {
+                "artist": listen.get("artist_name") or "",
+                "album": listen.get("release_name") or "",
+                "track": listen.get("track_name") or "",
+                "timestamp": int(listen.get("listened_at") or 0),
+                "artist_mbid": artist_mbids[0] if artist_mbids else None,
+                "album_mbid": listen.get("release_mbid"),
+                "track_mbid": track_mbids[0] if track_mbids else None,
+            }
+        )
+    return listens
+
+
 class GetScrobbles:
     """Download and update your scrobbles."""
 
     def __init__(self):
-        self.pause_duration = 0.2
-        self.method = "recenttracks"
+        # ListenBrainz asks for at most one request per second from clients without a token
+        self.pause_duration = 1.0
 
     def _is_near_duplicate(
         self,
@@ -981,14 +1006,18 @@ class GetScrobbles:
         *,
         full: bool = False,
     ) -> int:
-        """Get scrobbles via the lastfm API.
+        """Get scrobbles via the ListenBrainz API.
 
         Returns the number of new scrobbles added.
 
-        For incremental updates, this will only fetch new scrobbles since the last update.
-        For full updates, this will fetch all scrobbles (use with caution).
+        For incremental updates, this fetches the most recent listens and stops
+        when it hits CONSECUTIVE_SCROBBLES_THRESHOLD existing ones.
+        For full updates, this walks back through every page (use with caution).
         """
-        url = "https://ws.audioscrobbler.com/2.0/?method=user.get{}&user={}&api_key={}&limit={}&extended={}&page={}&format=json"
+        user = os.environ.get("LISTENBRAINZ_USER_NAME", "")
+        if not user:
+            print("LISTENBRAINZ_USER_NAME is not set, cannot fetch listens")
+            return 0
 
         # Get the latest timestamp for incremental updates
         latest_timestamp = 0
@@ -1000,64 +1029,37 @@ class GetScrobbles:
                 latest_date = datetime.datetime.fromtimestamp(latest_timestamp)
                 print(f"Last scrobble: {latest_date}")
 
-        # Make first request to get total pages
-        try:
-            request_url = url.format(
-                self.method, USER_NAME, API_KEY, limit, extended, page
-            )
-            response = requests.get(request_url, timeout=30)
-            response.raise_for_status()
-            data = response.json()
-        except Exception as e:
-            print(f"Error fetching from Last.fm API: {e}")
-            return 0
+        headers = {}
+        if os.environ.get("LISTENBRAINZ_TOKEN", ""):
+            headers["Authorization"] = f"Token {os.environ['LISTENBRAINZ_TOKEN']}"
 
-        total_pages = int(data[self.method]["@attr"]["totalPages"])
-        if pages > 0:
-            total_pages = min([total_pages, pages])
+        url = f"{LISTENBRAINZ_API_URL.format(quote(user, safe=''))}?count={min(limit, 300)}"
+        new_scrobbles_count = 0
+        consecutive_old_scrobbles = 0
+        page_num = 0
 
-        if not full:
-            # For incremental updates, limit pages since newest scrobbles come first
-            total_pages = min(total_pages, 5)  # Only check first 5 pages
-            print(f"Incremental update: checking first {total_pages} pages")
-        else:
-            print(f"Full update: {total_pages} total pages to retrieve")
+        while url:
+            page_num += 1
+            print(f"Page {page_num}", end="\r")
+            try:
+                response = requests.get(url, headers=headers, timeout=30)
+                response.raise_for_status()
+                payload = response.json()
+                listens = parse_lb_listens(payload)
+            except Exception as e:
+                print(f"\nError fetching page {page_num}: {e}")
+                break
 
-        with sqlite3.connect(DB_NAME) as conn:
-            cursor = conn.cursor()
-
-            new_scrobbles_count = 0
-            consecutive_old_scrobbles = 0
-
-            # Request each page of data
-            for page_ in range(1, int(total_pages) + 1):
-                print(f"Page {page_}/{total_pages}", end="\r")
-                try:
-                    request_url = url.format(
-                        self.method, USER_NAME, API_KEY, limit, extended, page_
-                    )
-                    response = requests.get(request_url, timeout=30)
-                    response.raise_for_status()
-                    scrobbles = response.json()
-                except Exception as e:
-                    print(f"\nError fetching page {page_}: {e}")
-                    continue
-
-                page_new_count = 0
-                for scrobble in scrobbles[self.method]["track"]:
-                    # Skip now playing tracks
-                    if (
-                        "@attr" in scrobble
-                        and scrobble["@attr"]["nowplaying"] == "true"
-                    ):
-                        continue
-
-                    scrobble_timestamp = int(scrobble["date"]["uts"])
+            page_new_count = 0
+            with sqlite3.connect(DB_NAME) as conn:
+                cursor = conn.cursor()
+                for listen in listens:
+                    scrobble_timestamp = listen["timestamp"]
 
                     if scrobble_timestamp < MINIMUM_VALID_TIMESTAMP:
                         print(
                             f"\nSkipping scrobble with corrupt timestamp {scrobble_timestamp} "
-                            f"({scrobble['artist']['#text']} - {scrobble['name']})"
+                            f"({listen['artist']} - {listen['track']})"
                         )
                         continue
 
@@ -1083,9 +1085,9 @@ class GetScrobbles:
                         continue
 
                     # Extract scrobble data
-                    artist_raw = clean_artist_name(scrobble["artist"]["#text"])
-                    album_raw = scrobble["album"]["#text"]
-                    track_raw = scrobble["name"]
+                    artist_raw = clean_artist_name(listen["artist"])
+                    album_raw = listen["album"]
+                    track_raw = listen["track"]
                     artist_key = normalize_name(artist_raw, "artist")
                     album_key = normalize_name(album_raw or "", "album")
                     track_key = normalize_name(track_raw, "track")
@@ -1111,11 +1113,11 @@ class GetScrobbles:
                          """,
                             (
                                 artist_raw,
-                                scrobble["artist"]["mbid"],
+                                listen["artist_mbid"],
                                 album_raw,
-                                scrobble["album"]["mbid"],
+                                listen["album_mbid"],
                                 track_raw,
-                                scrobble["mbid"],
+                                listen["track_mbid"],
                                 scrobble_timestamp,
                                 artist_key,
                                 album_key,
@@ -1129,12 +1131,15 @@ class GetScrobbles:
                         print(f"\nDatabase error: {e}")
                         conn.rollback()
 
-                # For incremental updates, if we found no new scrobbles on this page, likely done
-                if not full and page_new_count == 0:
-                    print(
-                        f"\nNo new scrobbles found on page {page_}, likely up to date"
-                    )
-                    break
+            # For incremental updates, if we found no new scrobbles on this page, likely done
+            if not full and page_new_count == 0:
+                print("\nNo new scrobbles found on page, likely up to date")
+                break
+
+            # ListenBrainz serves pages newest first; paging_url leads to older listens
+            url = payload.get("payload", {}).get("paging_url")
+            if url:
+                _time.sleep(self.pause_duration)
 
         print(f"\nUpdate complete! Added {new_scrobbles_count} new scrobbles.")
         return new_scrobbles_count

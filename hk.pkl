@@ -17,7 +17,10 @@ local linters = new Mapping<String, Step> {
   }
   ["taplo"] = Builtins.taplo
   ["ruff"] = Builtins.ruff
-  ["mypy"] = Builtins.mypy
+  ["mypy"] {
+    glob = "*py"
+    check = "zuban mypy {{files}}"
+  }
   ["pydoclint"] {
     glob = "*py"
     check = "pydoclint {{files}} >/dev/null"

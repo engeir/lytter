@@ -45,7 +45,7 @@ def _read_similar(db, artist):
 
 
 def test_similar_mapped(test_db, monkeypatch):
-    """Labs items map to artist + match, with the 0-10000 score scaled down."""
+    """Labs items map to artist + match, normalised against the top score."""
     _create_metadata_table(test_db)
     current_url = ""
 
@@ -68,8 +68,8 @@ def test_similar_mapped(test_db, monkeypatch):
     fetch_and_cache_artist_metadata("Radiohead")
 
     assert _read_similar(test_db, "Radiohead") == [
-        {"artist": "Nirvana", "match": 0.37},
-        {"artist": "Red Hot Chili Peppers", "match": 0.33},
+        {"artist": "Nirvana", "match": 1.0},
+        {"artist": "Red Hot Chili Peppers", "match": 0.91},
     ]
 
 
@@ -84,7 +84,10 @@ def test_similar_empty_cached(test_db, monkeypatch):
         def json(self):
             return {"artists": []}
 
-    monkeypatch.setattr(requests, "get", FakeResponse())
+    def fake_get(url, *args, **kwargs):
+        return FakeResponse()
+
+    monkeypatch.setattr(requests, "get", fake_get)
 
     fetch_and_cache_artist_metadata("No Such Artist")
 

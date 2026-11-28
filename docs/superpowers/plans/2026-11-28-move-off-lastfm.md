@@ -68,9 +68,9 @@ Notes on the ListenBrainz API:
   listens first. Each listen holds `listened_at`, `track_name`, `artist_name`,
   `release_name`, `artist_mbids`, `release_mbid`, `mbids`. `payload.paging_url` points
   to the next (older) page.
-- Incremental: `max_ts = int(time.time())`, walk newest first, count existing rows, stop
-  at the threshold. Same shape as the current loop.
-- Full: follow `paging_url` until `listens` is empty.
+- Incremental: walk newest first, count existing rows, stop at the threshold. Same shape
+  as the current loop.
+- Full: walk back by `max_ts` until a page returns no listens.
 - Send `Authorization: Token {LISTENBRAINZ_TOKEN}` when the variable is set.
 
 - [ ] **Step 1: Write the failing tests**

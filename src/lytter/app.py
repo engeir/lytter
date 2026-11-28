@@ -11,7 +11,7 @@ import unicodedata
 from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import TypedDict
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import requests
 import uvicorn
@@ -83,10 +83,7 @@ DURATION_RETRY_DAYS = 30
 LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
 METADATA_RETRY_DAYS = 30
-# ListenBrainz builds a new HTTP client for each call, so one call costs about a second
 NOW_PLAYING_CACHE_SECONDS = 25
-# A latest listen older than this no longer counts as now playing
-NOW_PLAYING_MAX_AGE_SECONDS = 15 * 60
 
 _spotify_token: dict[str, object] = {}  # keys: access_token, expires_at
 _now_playing_cache: dict[str, object] = {}  # keys: track, expires_at
@@ -609,8 +606,6 @@ def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None
                 duration_ms = _fuzzy_cache_lookup(conn, artist, track)
                 if duration_ms is None:
                     duration_ms = _fetch_duration_from_mb(artist, track, mbid)
-                if duration_ms is None:
-                    duration_ms = _spotify_search(artist, track) or None
             except Exception:
                 pass
             cursor.execute(
@@ -944,11 +939,16 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                 url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
             )
             resp.raise_for_status()
-            # Labs similarity scores sit on a 0-10000 scale
-            similar = [
-                {"artist": item["name"], "match": round(item["score"] / 10000, 2)}
-                for item in (resp.json() or [])[:5]
+            # Labs scores are unbounded counts; normalise against the top score
+            items = [
+                item
+                for item in (resp.json() or [])
                 if item.get("name") and item.get("score") is not None
+            ]
+            top = max((item["score"] for item in items), default=1)
+            similar = [
+                {"artist": item["name"], "match": round(item["score"] / top, 2)}
+                for item in items[:5]
             ]
         except Exception as e:
             print(f"Error fetching similar artists for {artist}: {e}")
@@ -995,7 +995,8 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                     if title:
                         wiki_url = f"https://en.wikipedia.org/wiki/{quote(title, safe='')}"
             if wiki_url:
-                title = wiki_url.rsplit("/wiki/", 1)[-1]
+                # Relations arrive percent-encoded; unquote once, then quote safely
+                title = unquote(wiki_url.rsplit("/wiki/", 1)[-1])
                 summary = requests.get(
                     "https://en.wikipedia.org/api/rest_v1/page/summary/"
                     f"{quote(title, safe='')}",
@@ -1032,7 +1033,8 @@ def parse_lb_listens(payload: dict) -> list[dict]:
                 "timestamp": int(listen.get("listened_at") or 0),
                 "artist_mbid": artist_mbids[0] if artist_mbids else None,
                 "album_mbid": info.get("release_mbid"),
-                "track_mbid": info.get("recording_mbid"),
+                "track_mbid": info.get("recording_mbid")
+                or (info.get("mbid_mapping") or {}).get("recording_mbid"),
             }
         )
     return listens
@@ -1132,7 +1134,7 @@ class GetScrobbles:
                 latest_date = datetime.datetime.fromtimestamp(latest_timestamp)
                 print(f"Last scrobble: {latest_date}")
 
-        headers = {}
+        headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
         if os.environ.get("LISTENBRAINZ_TOKEN", ""):
             headers["Authorization"] = f"Token {os.environ['LISTENBRAINZ_TOKEN']}"
 
@@ -1413,14 +1415,12 @@ def get_now_playing() -> dict[str, str] | None:
             resp.raise_for_status()
             listens = (resp.json().get("payload") or {}).get("listens") or []
             if listens:
-                listen = listens[0]
-                listened_at = int(listen.get("listened_at") or 0)
-                if _time.time() - listened_at <= NOW_PLAYING_MAX_AGE_SECONDS:
-                    current_track = {
-                        "artist": listen.get("artist_name") or "Unknown",
-                        "title": listen.get("track_name") or "Unknown",
-                        "album": listen.get("release_name") or "Unknown",
-                    }
+                meta = listens[0].get("track_metadata") or {}
+                current_track = {
+                    "artist": meta.get("artist_name") or "Unknown",
+                    "title": meta.get("track_name") or "Unknown",
+                    "album": meta.get("release_name") or "Unknown",
+                }
     except Exception as e:
         print(f"Error fetching now playing: {e}")
 

@@ -55,6 +55,7 @@ def test_tags_mapped_with_counts(test_db, monkeypatch):
         nonlocal current_url
         current_url = url
         return FakeResponse()
+
     monkeypatch.setattr(requests, "get", fake_get)
     monkeypatch.setattr("lytter.app._time.sleep", sleeps.append)
 
@@ -107,6 +108,7 @@ def test_fetch_paces_requests(test_db, monkeypatch):
         nonlocal current_url
         current_url = url
         return FakeResponse()
+
     monkeypatch.setattr(requests, "get", fake_get)
     monkeypatch.setattr("lytter.app._time.sleep", sleeps.append)
 

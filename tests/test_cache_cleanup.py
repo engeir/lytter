@@ -21,7 +21,10 @@ def _seed(db_path):
         )
         for table, columns in (
             ("artist_genres", "artist TEXT, tags TEXT, fetched_at INTEGER"),
-            ("artist_metadata", "artist TEXT, bio TEXT, similar_artists TEXT, fetched_at INTEGER"),
+            (
+                "artist_metadata",
+                "artist TEXT, bio TEXT, similar_artists TEXT, fetched_at INTEGER",
+            ),
         ):
             conn.execute(f"CREATE TABLE {table} ({columns})")
             conn.execute(
@@ -48,12 +51,12 @@ def test_removes_orphans_and_keeps_real_rows(tmp_path):
 
     assert counts == {"artist_genres": 1, "artist_metadata": 1, "track_metadata": 1}
     with sqlite3.connect(db) as conn:
-        assert conn.execute(
-            "SELECT artist FROM artist_genres"
-        ).fetchall() == [("Radiohead",)]
-        assert conn.execute(
-            "SELECT artist, track FROM track_metadata"
-        ).fetchall() == [("Radiohead", "Weird Fishes")]
+        assert conn.execute("SELECT artist FROM artist_genres").fetchall() == [
+            ("Radiohead",)
+        ]
+        assert conn.execute("SELECT artist, track FROM track_metadata").fetchall() == [
+            ("Radiohead", "Weird Fishes")
+        ]
 
 
 EXPECTED_SEED_ROWS = 2
@@ -68,7 +71,10 @@ def test_dry_run_deletes_nothing(tmp_path):
 
     assert counts == {"artist_genres": 1, "artist_metadata": 1, "track_metadata": 1}
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM artist_genres").fetchone()[0] == EXPECTED_SEED_ROWS
+        assert (
+            conn.execute("SELECT COUNT(*) FROM artist_genres").fetchone()[0]
+            == EXPECTED_SEED_ROWS
+        )
 
 
 def test_vacuum_runs_without_error(tmp_path):

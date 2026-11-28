@@ -8,6 +8,7 @@ database file. This script removes them, with a dry run by default.
 
 import argparse
 import sqlite3
+from pathlib import Path
 
 from lytter.app import DB_NAME
 
@@ -39,13 +40,19 @@ def _build_lookups(conn: sqlite3.Connection) -> None:
     """Materialize indexed library keys so orphan lookups stay fast."""
     for (artist_col, *rest), temp_name in TEMP_TABLES.items():
         track_col = rest[0] if rest else None
-        select = f"SELECT DISTINCT {artist_col}, {track_col} FROM musiclibrary" if track_col else f"SELECT DISTINCT {artist_col} FROM musiclibrary"
+        select = (
+            f"SELECT DISTINCT {artist_col}, {track_col} FROM musiclibrary"
+            if track_col
+            else f"SELECT DISTINCT {artist_col} FROM musiclibrary"
+        )
         conn.execute(f"CREATE TEMP TABLE {temp_name} AS {select}")
         cols = f"{artist_col}, {track_col}" if track_col else artist_col
         conn.execute(f"CREATE INDEX temp.{temp_name}_idx ON {temp_name}({cols})")
 
 
-def _orphan_count(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]) -> int:
+def _orphan_count(
+    conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
+) -> int:
     return conn.execute(
         f"SELECT COUNT(*) FROM {table} WHERE {_orphan_filter(table, columns)}"
     ).fetchone()[0]
@@ -59,6 +66,9 @@ def cleanup_stale_cache_entries(
     Without ``execute`` the function only counts what it would delete.
     ``vacuum`` reclaims the file space after deleting.
     """
+    if not Path(db_name).exists():
+        print(f"Error: Database file not found at {db_name}")
+        return {}
     counts: dict[str, int] = {}
     with sqlite3.connect(db_name) as conn:
         _build_lookups(conn)
@@ -103,7 +113,9 @@ def main() -> None:
     print(f"  Database: {DB_NAME}")
     print(f"  Mode: {mode}")
 
-    counts = cleanup_stale_cache_entries(str(DB_NAME), execute=execute, vacuum=args.vacuum)
+    counts = cleanup_stale_cache_entries(
+        str(DB_NAME), execute=execute, vacuum=args.vacuum
+    )
     for table, count in counts.items():
         print(f"  {table}: {count} orphan rows {'deleted' if execute else 'found'}")
     if not execute:

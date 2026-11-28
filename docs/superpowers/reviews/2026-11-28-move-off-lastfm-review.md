@@ -1,0 +1,196 @@
+# Review: `move-off-lastfm` branch vs spec and plan
+
+**Reviewed range:** `a0fcb7c` (merge-base with main) .. `4c0fc9b` **Spec:**
+`docs/superpowers/specs/2026-11-28-move-off-lastfm-design.md` **Plan:**
+`docs/superpowers/plans/2026-11-28-move-off-lastfm.md` **Verdict:** Merge with fixes.
+Fix Important #1-#5 and confirm the DB state (#6) first.
+
+Evidence: `uv run pytest tests/ -q` passes (68 tests). `hk` was not installed in the
+review environment, so its linters ran one by one. Live ListenBrainz, MusicBrainz and
+Wikipedia endpoints were checked by hand. `music.db` was not opened.
+
+Global constraint reminder from the plan: never run `git add` or `git commit`. Run
+`hk check` before suggesting a commit. Give the user the suggested command and message.
+
+## Compliance summary
+
+| Item                            | Status        | Evidence                                                                                                                      |
+| ------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Task 1 listen fetcher           | Partial       | Works (`app.py:1016-1266`). Pages by `max_ts = oldest - 1` (`app.py:1250-1256`), not `paging_url`. Plan not updated.          |
+| Task 2 MB tags                  | Met           | `app.py:680-709`                                                                                                              |
+| Task 3 similar artists          | Partial       | `find_artist_mbid` shared (`app.py:656-677`). Endpoint differs from plan, plan not updated. Score divisor is a guess (Minor). |
+| Task 4 Wikipedia bio            | Partial       | Flow and NULL-on-failure exist. Title is double-encoded (Important #1).                                                       |
+| Task 5 global stats             | Partial       | `app.py:889-904`. Counts are artist-level but shown as track-level (Important #3).                                            |
+| Task 6 remove Last.fm           | Partial       | Source, tests, `pyproject.toml` clean. `fnox.toml` still holds the old secrets (Important #4).                                |
+| Task 7 backfill (manual)        | Not evidenced | No counts, no log of `deduplicate_scrobbles` or `fix_artist_names`.                                                           |
+| Task 8 cache cleanup            | Partial       | Module, entry point, orphan rules and tests exist. Signature differs from the plan (Minor).                                   |
+| Public names and signatures     | Met           |                                                                                                                               |
+| Stored JSON formats             | Met           |                                                                                                                               |
+| Always write a cache row        | Met           | `app.py:707`, `app.py:910`, `app.py:1010`                                                                                     |
+| Schema, templates, stats layer  | Met           | Template changes are renames only.                                                                                            |
+| Multi-scrobbler deployment docs | Missing       | `deployment/` has only `crontab.example` and `systemd.example`.                                                               |
+
+## Important (fix before merge)
+
+### 1. Bio lookup double-encodes the Wikipedia title
+
+- **Where:** `src/lytter/app.py` around lines 1000-1006, and the wikidata branch above
+  it.
+- **Problem:** The wikidata branch builds `wiki_url` with `quote(title, safe='')`. The
+  code then strips the title with `rsplit("/wiki/")` and runs `quote` on it again.
+  `Nine%2520Inch%2520Nails` returns 404. `Nine%20Inch%20Nails` returns 200. Non-ASCII
+  names such as `Beyonc%C3%A9` fail the same way when they come from MB `wikipedia`
+  relations.
+- **Why it matters:** A failed lookup caches a NULL bio for `METADATA_RETRY_DAYS` (30
+  days). Most multi-word artists get no bio.
+- **Fix:** `unquote` the title before quoting it, or use
+  `quote(unquote(title), safe='')`. Add a multi-word title and a non-ASCII title case to
+  `tests/test_wiki_bio.py`. The current tests only use "Radiohead".
+
+### 2. Now-playing cannot work against the real API
+
+- **Where:** `src/lytter/app.py:1406-1425` and `tests/test_endpoints.py`.
+- **Problem:** Real `/playing-now` listens nest data under `track_metadata` and have no
+  `listened_at`. The code reads flat `artist_name` and `track_name`. Its 15-minute age
+  check reads `listened_at`, which is always 0, so `current_track` is always `None`. The
+  test mocks an invented flat shape, so it passes.
+- **Fix:** Read `listen["track_metadata"]["artist_name"]` and `["track_name"]`. Drop the
+  age check, since the playing-now endpoint expires entries itself. Remove
+  `NOW_PLAYING_MAX_AGE_SECONDS` and `test_stale_playing_now_shows_nothing`, or rewrite
+  them. Make the test mock match a real payload:
+  `{"payload": {"listens": [{"track_metadata": {"artist_name": ..., "track_name": ...}}]}}`.
+- **Note:** This code is not in the plan. It was needed because `pylast` is gone, but it
+  is currently dead.
+
+### 3. Song page shows artist totals under track labels
+
+- **Where:** `src/lytter/templates/song.html`, `src/lytter/app.py:889-904`.
+- **Problem:** `global_listeners` and `global_plays` now come from
+  `/stats/artist/{mbid}/listeners`. The page still labels them "Listeners" and "Plays"
+  on a single-track page. A reader will take a 3.5 M artist total as the track's number.
+- **Fix:** Relabel to "Artist listeners" and "Artist plays", or record the limit in a
+  `shortcut:` comment and the README. The endpoint returns 204 for some artists. NULL
+  handles that.
+
+### 4. Config secrets not migrated
+
+- **Where:** `fnox.toml:9-17`, `.mise.toml:25`.
+- **Problem:** `fnox.toml` still holds `API_KEY`, `API_SECRET`, `USER_NAME` and
+  `PASSWORD`, and has no `LISTENBRAINZ_USER_NAME`. If dev or the VPS loads env from
+  fnox, `get_scrobbles` prints a message and returns 0. The dashboard stops updating
+  with no visible error.
+- **Fix:** Swap the keys in `fnox.toml`. Clean the stale comment in `.mise.toml`.
+
+### 5. Multi-scrobbler deployment docs missing
+
+- **Where:** `deployment/`.
+- **Problem:** The spec lists the multi-scrobbler Docker container and config under
+  "What Is Left to the Builder". Nothing on the branch covers it
+  (`git grep -i multi-scrobbler` hits only the spec).
+- **Fix:** Add a short doc or compose snippet in `deployment/`. Cover the Spotify source
+  and the ListenBrainz and teal.fm destinations.
+
+### 6. Task 7 not evidenced, DB state unclear
+
+- **Problem:** `music.db` is 55 MB (modified 17:22). The untracked
+  `music.db.corrupt-backup` is 812 MB (modified 17:01, before the cleanup commit at
+  17:07). A corruption or rebuild happened outside this branch. The plan's note "Found
+  during Task 7" implies the backfill ran, but no counts or cleaning-script logs exist.
+- **Why it matters:** The spec's first anti-goal is losing scrobble history.
+- **Fix:** Before merge, compare the `music.db` scrobble count to the ListenBrainz web
+  page and the teal.fm copy. Record the numbers in the plan under Task 7. Do not delete
+  the backup until that check passes.
+
+## Minor
+
+- **`hk check` fails on `CLAUDE.md`.** Prettier wants a re-wrap at lines 15-16.
+  `pkl format` on `hk.pkl` was not run (`pkl` not installed). Run `hk check`, then
+  `hk fix`.
+- **`music.db.corrupt-backup` is not gitignored.** The `*.db` rule at `.gitignore:69`
+  does not match it. Add `*.db.corrupt-backup` or move the file out of the repo.
+- **Cleanup signature differs from the plan.** `cleanup_stale_cache_entries` takes
+  `execute=False` and deletes nothing by default (`cache_cleanup.py:56`). The plan said
+  the function deletes by default and only the CLI dry-runs. Keep the safer code and
+  update the plan. `--vacuum` alone implies `--execute` (`cache_cleanup.py:101`). Make
+  it require `--execute`, or say so in the help text. `sqlite3.connect` on a wrong path
+  also creates an empty DB file. Check the path exists first.
+- **Similar-artist score scale.** The code divides by 10000 under a "0-10000 scale"
+  comment (`app.py:955`). The labs scores are unbounded counts (4021 on one model, 12356
+  on another). The template's "NN% match" can pass 100%. Normalise by the top score or
+  clamp to 1.0.
+- **`test_similar_empty_cached` passes for the wrong reason.**
+  `tests/test_lb_similar.py` (about line 84) patches `requests.get` with a
+  `FakeResponse()` instance, not a callable. The test passes because of a swallowed
+  `TypeError`. Mock an empty search result.
+- **`gap_checker.py` pagination.** It uses `payload["paging_url"]`, which the real API
+  does not return. It sends `min_ts` and `max_ts` together, which the docs advise
+  against. It returns only the first 100 listens, so larger gaps are silently truncated.
+  Page by `max_ts` as `GetScrobbles` does.
+- **Redundant Spotify call.** `fetch_and_cache_durations` falls back to
+  `_spotify_search(artist, track)` (`app.py:613`). The plan said "MusicBrainz only", and
+  `_fetch_duration_from_mb` already tries Spotify at step 2. Remove the extra call.
+- **Stale comment** at `NOW_PLAYING_CACHE_SECONDS`: "ListenBrainz builds a new HTTP
+  client for each call". That was a `pylast` detail and is false now.
+- **API etiquette.** The listens requests send no `User-Agent`. The ListenBrainz docs
+  ask clients to identify themselves. `parse_lb_listens` ignores `mbid_mapping`, which
+  fills in MBIDs when `additional_info` has none.
+- **Backfill risk.** The ListenBrainz docs say not to page through full history with the
+  listens endpoint and to use the export API. The 1 s pause between pages makes it work.
+  Watch the full backfill for throttling.
+- **Formatting.** 10 files fail `ruff format` (new test files and `cache_cleanup.py`).
+  `hk` runs `ruff check` only, so this does not block.
+
+## Plan and spec deviations to record in the docs
+
+Update the plan so it matches what shipped:
+
+1. **Similar-artists endpoint.** The plan's `GET /1/similarity/artist` returns 404. The
+   working endpoint is `labs.api.listenbrainz.org/similar-artists/json`. The code notes
+   the algorithm name (`app.py:76-79`). Record the path change in Task 3.
+2. **Pagination.** Task 1 says to follow `paging_url`. The real payload has none. The
+   code walks back with `max_ts`. Update Task 1.
+3. **Task 8 signature.** Match the plan to the `execute=False` design.
+
+## Unplanned changes
+
+| Change                                                                                                                                      | Judgement                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `get_now_playing` rewrite, `NOW_PLAYING_MAX_AGE_SECONDS`, `test_stale_playing_now_shows_nothing`                                            | Rewrite needed because `pylast` is gone. Implementation wrong (#2). Age check is scope creep.           |
+| `gap_checker.py` rewrite                                                                                                                    | Needed, it read the removed env vars. Has pagination bugs (Minor).                                      |
+| `hk.pkl`: `mypy` replaced by `zuban mypy`, `zuban` in dev deps and `uv.lock`                                                                | Scope creep. Unrelated tooling change. Split into its own commit or justify it.                         |
+| `# type: ignore[no-redef]` on `_lyricsgenius = None` (`app.py:24`)                                                                          | Lint-driven, harmless.                                                                                  |
+| `MUSICBRAINZ_RATE_LIMIT_SECONDS` constant                                                                                                   | Small refactor that supports the pacing test. Fine.                                                     |
+| Wikidata fallback for the bio                                                                                                               | Not in plan. Fits the spec intent. Carries the encoding bug (#1).                                       |
+| Retry loop with backoff (3 attempts, 5/10/15 s)                                                                                             | Reasonable for backfill. Covered by `test_full_retries_a_failed_page`.                                  |
+| Branding renames (templates, `styles.css`, `__init__.py`, `pyproject` description, `deployment/*.example`, `db_status`, `artists-map.html`) | Cosmetic, consistent with "drop Last.fm branding". No functional template changes. No stale references. |
+| `docs/` plan edits                                                                                                                          | Legitimate: a clarified `hk check` rule and Task 8 added. The deviations above were not recorded.       |
+
+## Declined to judge
+
+- Whether the ListenBrainz copy is clean enough to avoid the PDS fallback. Depends on
+  live user data.
+- Wikipedia bio quality compared with Last.fm. The spec says to revisit if it
+  disappoints.
+- Whether multi-scrobbler source coverage matches the user's devices. The spec leaves
+  this as a pre-cutover user check.
+- Whether `music.db` still holds full history. Not opened.
+- Whether the UI should say "Music Stats". The spec forbids a UI redesign, and this is a
+  naming choice.
+- Case sensitivity of the cache cleanup against user-typed artist names. At worst it
+  causes extra refetches. No data loss.
+- Using the ListenBrainz export API instead of the listens endpoint for backfill. An
+  optimisation outside the plan.
+
+## Strengths (keep)
+
+- Insert-time cleaning (`clean_artist_name`, `normalize_name`, `_is_near_duplicate`)
+  survived intact (`app.py:1199-1219`).
+- `test_incremental_stops_at_threshold` seeds 51 rows, asserts `count == 0` and exactly
+  one HTTP call. The stop comes from the threshold, not from running out of pages.
+- `test_fetch_paces_requests` asserts `sleeps == [1.1, 1.1]` through
+  `MUSICBRAINZ_RATE_LIMIT_SECONDS`.
+- Missing release data and MBIDs insert as `""` and NULL.
+- Cache rows are written outside the try blocks, so a failure still caches.
+- Cache cleanup defaults to a dry run.
+- `pylast` and the old env vars are gone from source, tests, `pyproject.toml`,
+  `uv.lock`, `Dockerfile.fastapi` and `deployment/`.

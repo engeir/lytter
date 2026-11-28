@@ -1,7 +1,5 @@
 """Tests for HTMX HTML fragment endpoints."""
 
-import time
-
 import lytter.app as app_module  # noqa: F401  (ensures DB_NAME is patchable)
 
 
@@ -66,10 +64,11 @@ def test_index_caches_now_playing(client, monkeypatch):
                 "payload": {
                     "listens": [
                         {
-                            "listened_at": int(time.time()),
-                            "track_name": _FakeTrack.title,
-                            "artist_name": _FakeTrack.artist,
-                            "release_name": None,
+                            "track_metadata": {
+                                "track_name": _FakeTrack.title,
+                                "artist_name": _FakeTrack.artist,
+                                "release_name": None,
+                            }
                         }
                     ]
                 }
@@ -90,39 +89,6 @@ def test_index_caches_now_playing(client, monkeypatch):
     assert "Paranoid Android" in first.text
     assert "Paranoid Android" in second.text
     assert len(calls) == 1
-
-
-def test_stale_playing_now_shows_nothing(client, monkeypatch):
-    """A latest listen older than the window must not show as now playing."""
-
-    class FakeResponse:
-        status_code = 200
-
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {
-                "payload": {
-                    "listens": [
-                        {
-                            "listened_at": int(time.time()) - 3600,
-                            "track_name": "Paranoid Android",
-                            "artist_name": "Radiohead",
-                            "release_name": None,
-                        }
-                    ]
-                }
-            }
-
-    monkeypatch.setenv("LISTENBRAINZ_USER_NAME", "testuser")
-    monkeypatch.setattr("requests.get", lambda url, *a, **k: FakeResponse())
-    app_module._now_playing_cache.clear()
-
-    response = client.get("/")
-
-    assert response.status_code == 200  # noqa: PLR2004
-    assert "Paranoid Android" not in response.text
 
 
 def test_responses_are_gzipped(client):

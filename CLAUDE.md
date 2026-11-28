@@ -12,8 +12,8 @@ committing.
 
 **Lytter** is a music statistics web application built with FastAPI. It fetches and
 displays listening history, now-playing information, and various music statistics from
-ListenBrainz. The app uses SQLite for database management and stores scrobbles (listening
-history) with incremental updates.
+ListenBrainz. The app uses SQLite for database management and stores scrobbles
+(listening history) with incremental updates.
 
 ## Essential Commands
 

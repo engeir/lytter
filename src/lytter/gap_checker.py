@@ -68,16 +68,20 @@ def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
 
     url = (
         f"https://api.listenbrainz.org/1/user/{USER_NAME}/listens"
-        f"?min_ts={from_timestamp}&max_ts={to_timestamp}&count=100"
+        f"?max_ts={to_timestamp}&count=100"
     )
 
     while url:
         try:
-            response = requests.get(url, timeout=30)
+            response = requests.get(url, headers={"User-Agent": "lytter/1.0 (https://github.com/engeir/lytter)"}, timeout=30)
             response.raise_for_status()
             payload = response.json()
         except Exception as e:
             print(f"Error fetching listens: {e}")
+            break
+
+        listens = payload.get("payload", {}).get("listens") or []
+        if listens and listens[-1].get("listened_at", 0) < from_timestamp:
             break
 
         listens = payload.get("payload", {}).get("listens") or []
@@ -97,8 +101,17 @@ def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
                 }
             )
 
-        # ListenBrainz serves pages newest first; paging_url leads to older listens
-        url = payload.get("payload", {}).get("paging_url")
+        # ListenBrainz serves pages newest first; walk back by the oldest listen
+        listens = payload.get("payload", {}).get("listens") or []
+        if not listens:
+            break
+        oldest = min(int(li.get("listened_at") or 0) for li in listens)
+        if oldest <= from_timestamp:
+            break
+        url = (
+            f"https://api.listenbrainz.org/1/user/{USER_NAME}/listens"
+            f"?max_ts={oldest - 1}&count=100"
+        )
         time.sleep(1)
 
     return all_scrobbles

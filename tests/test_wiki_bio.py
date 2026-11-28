@@ -88,7 +88,16 @@ def test_bio_falls_back_to_wikidata(test_db, monkeypatch):
             if "wikidata.org" in current_url:
                 return WIKIDATA_ENTITY
             if "inc=url-rels" in current_url:
-                return {"relations": [{"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q1064925"}}]}
+                return {
+                    "relations": [
+                        {
+                            "type": "wikidata",
+                            "url": {
+                                "resource": "https://www.wikidata.org/wiki/Q1064925"
+                            },
+                        }
+                    ]
+                }
             return MB_SEARCH_RESULT
 
     def fake_get(url, *args, **kwargs):
@@ -101,6 +110,80 @@ def test_bio_falls_back_to_wikidata(test_db, monkeypatch):
     fetch_and_cache_artist_metadata("Radiohead")
 
     assert _read_bio(test_db, "Radiohead").startswith("Radiohead are")
+
+
+def test_bio_handles_encoded_title(test_db, monkeypatch):
+    """A percent-encoded wikipedia title must not get encoded twice."""
+    _create_metadata_table(test_db)
+    urls: list[str] = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            if "en.wikipedia.org/api/rest_v1" in urls[-1]:
+                return WIKI_SUMMARY
+            if "inc=url-rels" in urls[-1]:
+                return {
+                    "relations": [
+                        {
+                            "type": "wikipedia",
+                            "url": {
+                                "resource": "https://en.wikipedia.org/wiki/Nine%20Inch%20Nails"
+                            },
+                        }
+                    ]
+                }
+            return MB_SEARCH_RESULT
+
+    def fake_get(url, *args, **kwargs):
+        urls.append(url)
+        return FakeResponse()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    fetch_and_cache_artist_metadata("Nine Inch Nails")
+
+    summary_urls = [u for u in urls if "rest_v1" in u]
+    assert summary_urls[0].endswith("/summary/Nine%20Inch%20Nails")
+
+
+def test_bio_handles_non_ascii_title(test_db, monkeypatch):
+    """A non-ASCII wikipedia title encodes to UTF-8 percent escapes once."""
+    _create_metadata_table(test_db)
+    urls: list[str] = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            if "en.wikipedia.org/api/rest_v1" in urls[-1]:
+                return WIKI_SUMMARY
+            if "inc=url-rels" in urls[-1]:
+                return {
+                    "relations": [
+                        {
+                            "type": "wikipedia",
+                            "url": {
+                                "resource": "https://en.wikipedia.org/wiki/Beyoncé"
+                            },
+                        }
+                    ]
+                }
+            return MB_SEARCH_RESULT
+
+    def fake_get(url, *args, **kwargs):
+        urls.append(url)
+        return FakeResponse()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    fetch_and_cache_artist_metadata("Beyoncé")
+
+    summary_urls = [u for u in urls if "rest_v1" in u]
+    assert summary_urls[0].endswith("/summary/Beyonc%C3%A9")
 
 
 def test_bio_null_on_failure(test_db, monkeypatch):

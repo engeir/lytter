@@ -166,3 +166,4 @@ justfile
 assets.bak/
 examples/
 lastfm.csv
+*.db.corrupt-backup

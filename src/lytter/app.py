@@ -927,23 +927,19 @@ def fetch_and_cache_track_metadata(
 
 
 def fetch_and_cache_artist_metadata(artist: str) -> None:
-    """Fetch and cache artist bio from Last.fm and similar artists from ListenBrainz.
+    """Fetch and cache artist bio from Wikipedia and similar artists from ListenBrainz.
 
     Always writes a row (NULLs on failure) so the page stops retrying.
     """
     bio: str | None = None
     similar: list[dict[str, object]] = []
     try:
-        lfm_artist = network.get_artist(artist)
-        raw_bio = lfm_artist.get_bio_summary()
-        if raw_bio:
-            # Strip HTML tags
-            bio = re.sub(r"<[^>]+>", "", raw_bio).strip() or None
-    except Exception as e:
-        print(f"Error fetching Last.fm bio for {artist}: {e}")
-    try:
         artist_mbid = find_artist_mbid(artist)
-        if artist_mbid:
+    except Exception as e:
+        print(f"Error finding MusicBrainz artist {artist}: {e}")
+        artist_mbid = None
+    if artist_mbid:
+        try:
             url = (
                 "https://labs.api.listenbrainz.org/similar-artists/json"
                 f"?artist_mbids={artist_mbid}&algorithm={LB_SIMILAR_ARTISTS_ALGORITHM}"
@@ -958,8 +954,40 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                 for item in (resp.json() or [])[:5]
                 if item.get("name") and item.get("score") is not None
             ]
-    except Exception as e:
-        print(f"Error fetching similar artists for {artist}: {e}")
+        except Exception as e:
+            print(f"Error fetching similar artists for {artist}: {e}")
+        try:
+            rels_url = (
+                f"https://musicbrainz.org/ws/2/artist/{artist_mbid}"
+                "?inc=url-rels&fmt=json"
+            )
+            rels_resp = requests.get(
+                rels_url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+            )
+            rels_resp.raise_for_status()
+            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+            relations = rels_resp.json().get("relations") or []
+            wiki_url = next(
+                (
+                    r["url"]["resource"]
+                    for r in relations
+                    if r.get("type") == "wikipedia"
+                    and "en.wikipedia.org" in (r.get("url", {}).get("resource") or "")
+                ),
+                None,
+            )
+            if wiki_url:
+                title = wiki_url.rsplit("/wiki/", 1)[-1]
+                summary = requests.get(
+                    "https://en.wikipedia.org/api/rest_v1/page/summary/"
+                    f"{quote(title, safe='')}",
+                    headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                    timeout=30,
+                )
+                summary.raise_for_status()
+                bio = summary.json().get("extract") or None
+        except Exception as e:
+            print(f"Error fetching Wikipedia bio for {artist}: {e}")
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO artist_metadata (artist, bio, similar_artists, fetched_at) VALUES (?, ?, ?, ?)",

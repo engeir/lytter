@@ -1,0 +1,84 @@
+"""Tests for fetching the artist bio from Wikipedia via MusicBrainz relations."""
+
+import sqlite3
+
+import requests
+
+from lytter.app import fetch_and_cache_artist_metadata
+
+MB_SEARCH_RESULT = {"artists": [{"id": "mbid-123", "name": "Radiohead"}]}
+URL_RELS = {
+    "relations": [
+        {
+            "type": "wikipedia",
+            "url": {"resource": "https://en.wikipedia.org/wiki/Radiohead"},
+        }
+    ]
+}
+WIKI_SUMMARY = {"extract": "Radiohead are an English rock band, formed in 1985."}
+
+
+def _create_metadata_table(db):
+    with sqlite3.connect(db) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS artist_metadata (
+                artist TEXT PRIMARY KEY,
+                bio TEXT,
+                similar_artists TEXT,
+                fetched_at INTEGER NOT NULL
+            )
+        """)
+
+
+def _read_bio(db, artist):
+    with sqlite3.connect(db) as conn:
+        row = conn.execute(
+            "SELECT bio FROM artist_metadata WHERE artist = ?", (artist,)
+        ).fetchone()
+    return row[0] if row else None
+
+
+def test_bio_from_wikipedia(test_db, monkeypatch):
+    """The en.wikipedia relation gives a summary, and the extract lands in bio."""
+    _create_metadata_table(test_db)
+    current_url = ""
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            if "en.wikipedia.org/api/rest_v1" in current_url:
+                return WIKI_SUMMARY
+            if "inc=url-rels" in current_url:
+                return URL_RELS
+            return MB_SEARCH_RESULT
+
+    def fake_get(url, *args, **kwargs):
+        nonlocal current_url
+        current_url = url
+        return FakeResponse()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    fetch_and_cache_artist_metadata("Radiohead")
+
+    assert _read_bio(test_db, "Radiohead").startswith("Radiohead are")
+
+
+def test_bio_null_on_failure(test_db, monkeypatch):
+    """An artist with no MB match caches a NULL bio."""
+    _create_metadata_table(test_db)
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"artists": []}
+
+    monkeypatch.setattr(requests, "get", FakeResponse())
+
+    fetch_and_cache_artist_metadata("No Such Artist")
+
+    assert _read_bio(test_db, "No Such Artist") is None

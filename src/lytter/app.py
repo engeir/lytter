@@ -82,6 +82,8 @@ MINIMUM_VALID_TIMESTAMP = 946684800
 # Scrobbles of the same artist+album+track within this window are considered duplicates
 DUPLICATE_WINDOW_SECONDS = 60
 MUSICBRAINZ_USER_AGENT = "lytter/1.0 (https://github.com/engeir/lytter)"
+# MusicBrainz rate limit: 1 req/sec
+MUSICBRAINZ_RATE_LIMIT_SECONDS = 1.1
 MUSICBRAINZ_SEARCH_URL = "https://musicbrainz.org/ws/2/recording/"
 DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -575,7 +577,7 @@ def _fetch_duration_from_mb(artist: str, track: str, mbid: str | None) -> int | 
             length = resp.json().get("length")
             if length:
                 return int(length)
-        _time.sleep(1.1)
+        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     search_title = _normalize_title(track)
     # 2. Spotify
     result = _spotify_search(artist, search_title)
@@ -585,12 +587,12 @@ def _fetch_duration_from_mb(artist: str, track: str, mbid: str | None) -> int | 
     result = _deezer_search(artist, search_title)
     if result:
         return result
-    _time.sleep(1.1)
+    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     # 4. MusicBrainz name search, full title (date-normalized)
     result = _mb_name_search(artist, search_title)
     if result:
         return result
-    _time.sleep(1.1)
+    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     # 5. MusicBrainz name search, cleaned title (non-live suffixes stripped)
     cleaned = _clean_track_title(search_title)
     if cleaned:
@@ -625,7 +627,7 @@ def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None
                 (artist, track, duration_ms, int(_time.time())),
             )
             conn.commit()
-            _time.sleep(1.1)  # MusicBrainz rate limit: 1 req/sec
+            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
 
 
 def fetch_and_cache_lyrics(artist: str, track: str) -> None:
@@ -661,17 +663,39 @@ def fetch_and_cache_lyrics(artist: str, track: str) -> None:
 
 
 def fetch_and_cache_artist_genres(artist: str) -> None:
-    """Fetch Last.fm tags for an artist and cache in the database.
+    """Fetch MusicBrainz tags for an artist and cache in the database.
 
     Stores an empty list if the lookup fails, to avoid hammering the API.
     Retried after GENRES_RETRY_DAYS if empty.
     """
     tags: list[dict[str, object]] = []
     try:
-        top_tags = network.get_artist(artist).get_top_tags(limit=10)
-        tags = [{"tag": str(t.item), "weight": int(t.weight)} for t in top_tags]
+        headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
+        search_url = (
+            "https://musicbrainz.org/ws/2/artist"
+            f"?query=artist:%22{quote(artist)}%22&fmt=json&limit=1"
+        )
+        search = requests.get(search_url, headers=headers, timeout=30)
+        search.raise_for_status()
+        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+        artists = search.json().get("artists") or []
+        if artists:
+            detail_url = (
+                f"https://musicbrainz.org/ws/2/artist/{artists[0]['id']}"
+                "?inc=tags&fmt=json"
+            )
+            detail = requests.get(detail_url, headers=headers, timeout=30)
+            detail.raise_for_status()
+            mb_tags = detail.json().get("tags") or []
+            tags = [
+                {"tag": t["name"], "weight": int(t.get("count") or 0)}
+                for t in sorted(
+                    mb_tags, key=lambda t: t.get("count") or 0, reverse=True
+                )[:10]
+            ]
     except Exception:
         pass
+    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO artist_genres (artist, tags, fetched_at) VALUES (?, ?, ?)",
@@ -852,7 +876,7 @@ def fetch_and_cache_track_metadata(
             )
             if resp.status_code == 200:  # noqa: PLR2004
                 release_date = resp.json().get("first-release-date")
-            _time.sleep(1.1)
+            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
         except Exception:
             pass
 

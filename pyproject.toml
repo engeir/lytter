@@ -32,6 +32,7 @@ packages = ["src/lytter"]
 [project.scripts]
 lytter = "lytter.app:main"
 lytter-background = "lytter.background_updater:main"
+lytter-cache-cleanup = "lytter.cache_cleanup:main"
 lytter-cron = "lytter.cron_updater:main"
 lytter-deduplicate = "lytter.deduplicate_scrobbles:main"
 lytter-duration = "lytter.duration_updater:main"

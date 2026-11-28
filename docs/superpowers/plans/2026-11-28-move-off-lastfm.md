@@ -416,3 +416,43 @@ Run the app and check the artist page (bio, similar artists, tags) and the song 
 
 Only if the verification forced a fix. Suggested message:
 `fix: adjust ListenBrainz backfill handling`
+
+---
+
+### Task 8: Cache table cleanup
+
+**Files:**
+
+- Create: `src/lytter/cache_cleanup.py`
+- Change: `pyproject.toml` (new `lytter-cache-cleanup` entry point)
+- Test: `tests/test_cache_cleanup.py`
+
+**Interfaces:**
+
+- Produces:
+  `cleanup_stale_cache_entries(db_name: str, *, vacuum: bool = False) -> dict[str, int]`
+  in `src/lytter/cache_cleanup.py`. Deletes cache rows whose artist (or artist + track
+  for `track_metadata`) does not appear in `musiclibrary`. Runs `VACUUM` only on
+  request. Returns deleted counts per table.
+- CLI: dry run by default, `--execute` applies, `--vacuum` reclaims the file space.
+
+Found during Task 7: `artist_genres` and `artist_metadata` hold 1.17 million rows
+against 6,775 library artists. Run it on the VPS after deploy.
+
+- [ ] **Step 1: Write the failing test**
+
+```python
+def test_removes_orphans_and_keeps_real_rows(tmp_path):
+    # seed musiclibrary with one artist and cache rows for two artists
+    counts = cleanup_stale_cache_entries(str(db))
+    assert counts["artist_genres"] == 1
+    assert read_artists("artist_genres") == ["Radiohead"]
+
+def test_dry_run_deletes_nothing(tmp_path):
+    cleanup_stale_cache_entries(str(db))
+```
+
+- [ ] **Step 2 to 4:** RED, implement, GREEN as usual.
+- [ ] **Step 5: Commit (suggest to user)**
+
+Suggested message: `feat: add cache table cleanup script`

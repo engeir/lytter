@@ -14,18 +14,24 @@ SAMPLE_PAYLOAD = {
         "listens": [
             {
                 "listened_at": 1700000000,
-                "track_name": "Weird Fishes",
-                "artist_name": "Radiohead",
-                "release_name": "In Rainbows",
-                "artist_mbids": ["a74b1b7f-71a5-11e3-a1bd-080027017d34"],
-                "release_mbid": "release-mbid-1",
-                "mbids": ["recording-mbid-1"],
+                "track_metadata": {
+                    "artist_name": "Radiohead",
+                    "release_name": "In Rainbows",
+                    "track_name": "Weird Fishes",
+                    "additional_info": {
+                        "artist_mbids": ["a74b1b7f-71a5-11e3-a1bd-080027017d34"],
+                        "release_mbid": "release-mbid-1",
+                        "recording_mbid": "recording-mbid-1",
+                    },
+                },
             },
             {
                 "listened_at": 1699999000,
-                "track_name": "Karma Police",
-                "artist_name": "Radiohead",
-                "release_name": "OK Computer",
+                "track_metadata": {
+                    "artist_name": "Radiohead",
+                    "release_name": "OK Computer",
+                    "track_name": "Karma Police",
+                },
             },
         ],
         "paging_url": "https://api.listenbrainz.org/1/user/testuser/listens?max_ts=1699999000",
@@ -33,6 +39,8 @@ SAMPLE_PAYLOAD = {
 }
 
 SAMPLE_TS = 1_700_000_000
+EXPECTED_NEW_LISTENS = 2
+RETRY_BACKOFF_SECONDS = 5
 
 PAYLOAD_MISSING_RELEASE = {
     "payload": {
@@ -40,8 +48,10 @@ PAYLOAD_MISSING_RELEASE = {
         "listens": [
             {
                 "listened_at": 1700000001,
-                "track_name": "No Album Song",
-                "artist_name": "Some Artist",
+                "track_metadata": {
+                    "artist_name": "Some Artist",
+                    "track_name": "No Album Song",
+                },
             }
         ],
     }
@@ -74,14 +84,21 @@ def test_incremental_stops_at_threshold(test_db, monkeypatch):
     """51 existing listens in a row must stop the incremental update."""
     monkeypatch.setenv("LISTENBRAINZ_USER_NAME", "testuser")
 
+    now = int(time.time())
+    seed_rows = [
+        ("Radiohead", "OK Computer", f"Track {i}", now - i)
+        for i in range(CONSECUTIVE_SCROBBLES_THRESHOLD + 1)
+    ]
     listens = [
         {
-            "listened_at": int(time.time()) - i,
-            "track_name": f"Track {i}",
-            "artist_name": "Radiohead",
-            "release_name": "OK Computer",
+            "listened_at": ts,
+            "track_metadata": {
+                "artist_name": artist,
+                "release_name": album,
+                "track_name": track,
+            },
         }
-        for i in range(CONSECUTIVE_SCROBBLES_THRESHOLD + 1)
+        for artist, album, track, ts in seed_rows
     ]
     with sqlite3.connect(test_db) as conn:
         conn.executemany(
@@ -90,15 +107,15 @@ def test_incremental_stops_at_threshold(test_db, monkeypatch):
             "VALUES (?,?,?,?,?,?,?)",
             [
                 (
-                    ln["artist_name"],
-                    ln["release_name"],
-                    ln["track_name"],
-                    ln["listened_at"],
-                    app_module.normalize_name(str(ln["artist_name"]), "artist"),
-                    app_module.normalize_name(str(ln["release_name"]), "album"),
-                    app_module.normalize_name(str(ln["track_name"]), "track"),
+                    artist,
+                    album,
+                    track,
+                    ts,
+                    app_module.normalize_name(artist, "artist"),
+                    app_module.normalize_name(album, "album"),
+                    app_module.normalize_name(track, "track"),
                 )
-                for ln in listens
+                for artist, album, track, ts in seed_rows
             ],
         )
     payload = {"payload": {"count": len(listens), "listens": listens}}
@@ -124,6 +141,160 @@ def test_incremental_stops_at_threshold(test_db, monkeypatch):
     assert len(calls) == 1
 
 
+def test_full_walks_pages_by_max_ts(test_db, monkeypatch):
+    """A full update must follow pages by max_ts when paging_url is absent."""
+    monkeypatch.setenv("LISTENBRAINZ_USER_NAME", "testuser")
+
+    now = int(time.time())
+    page_one = [
+        {
+            "listened_at": now,
+            "track_metadata": {
+                "artist_name": "Radiohead",
+                "release_name": "OK Computer",
+                "track_name": "New Song",
+            },
+        },
+        {
+            "listened_at": now - 10,
+            "track_metadata": {
+                "artist_name": "Radiohead",
+                "release_name": "OK Computer",
+                "track_name": "Existing Song",
+            },
+        },
+    ]
+    page_two = [
+        {
+            "listened_at": 1600000000,
+            "track_metadata": {
+                "artist_name": "Radiohead",
+                "release_name": "OK Computer",
+                "track_name": "Old Song",
+            },
+        }
+    ]
+    with sqlite3.connect(test_db) as conn:
+        conn.execute(
+            "INSERT INTO musiclibrary "
+            "(artist, album, track, timestamp, artist_key, album_key, track_key) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (
+                "Radiohead",
+                "OK Computer",
+                "Existing Song",
+                now - 10,
+                app_module.normalize_name("Radiohead", "artist"),
+                app_module.normalize_name("OK Computer", "album"),
+                app_module.normalize_name("Existing Song", "track"),
+            ),
+        )
+
+    urls: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, listens):
+            self.listens = listens
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "payload": {
+                    "count": len(self.listens),
+                    "listens": self.listens,
+                    "oldest_listen_ts": min(
+                        (li["listened_at"] for li in self.listens), default=0
+                    ),
+                }
+            }
+
+    def fake_get(url, *args, **kwargs):
+        urls.append(url)
+        if "max_ts=1599999999" in url:
+            return FakeResponse([])
+        if "max_ts" in url:
+            return FakeResponse(page_two)
+        return FakeResponse(page_one)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    count = GetScrobbles().get_scrobbles(full=True)
+
+    EXPECTED_NEW_LISTENS = 2
+    EXPECTED_PAGE_CALLS = 3
+    assert count == EXPECTED_NEW_LISTENS
+    assert len(urls) == EXPECTED_PAGE_CALLS
+    assert "max_ts" in urls[1]
+
+
+def test_full_retries_a_failed_page(test_db, monkeypatch):
+    """A transient fetch failure must not end the full walk."""
+    monkeypatch.setenv("LISTENBRAINZ_USER_NAME", "testuser")
+
+    now = int(time.time())
+    page_one = [
+        {
+            "listened_at": now,
+            "track_metadata": {
+                "artist_name": "Radiohead",
+                "release_name": "OK Computer",
+                "track_name": "New Song",
+            },
+        }
+    ]
+    page_two = [
+        {
+            "listened_at": 1600000000,
+            "track_metadata": {
+                "artist_name": "Radiohead",
+                "release_name": "OK Computer",
+                "track_name": "Old Song",
+            },
+        }
+    ]
+    sleeps: list[float] = []
+    calls: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, listens):
+            self.listens = listens
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "payload": {
+                    "count": len(self.listens),
+                    "listens": self.listens,
+                    "oldest_listen_ts": min(
+                        (li["listened_at"] for li in self.listens), default=0
+                    ),
+                }
+            }
+
+    def fake_get(url, *args, **kwargs):
+        calls.append(url)
+        if "max_ts=1599999999" in url:
+            return FakeResponse([])
+        if "max_ts" in url:
+            # First attempt fails, the retry must succeed
+            if calls.count(url) == 1:
+                raise RuntimeError("transient failure")
+            return FakeResponse(page_two)
+        return FakeResponse(page_one)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr("lytter.app._time.sleep", sleeps.append)
+
+    count = GetScrobbles().get_scrobbles(full=True)
+
+    assert count == EXPECTED_NEW_LISTENS
+    assert any(s >= RETRY_BACKOFF_SECONDS for s in sleeps)
+
+
 def test_new_listens_are_inserted(test_db, monkeypatch):
     """A fresh listen absent from the DB must be inserted and counted."""
     monkeypatch.setenv("LISTENBRAINZ_USER_NAME", "testuser")
@@ -131,10 +302,14 @@ def test_new_listens_are_inserted(test_db, monkeypatch):
     listens = [
         {
             "listened_at": 1700000000,
-            "track_name": "Weird Fishes",
-            "artist_name": "Radiohead",
-            "release_name": "In Rainbows",
-            "artist_mbids": ["a74b1b7f-71a5-11e3-a1bd-080027017d34"],
+            "track_metadata": {
+                "artist_name": "Radiohead",
+                "release_name": "In Rainbows",
+                "track_name": "Weird Fishes",
+                "additional_info": {
+                    "artist_mbids": ["a74b1b7f-71a5-11e3-a1bd-080027017d34"],
+                },
+            },
         }
     ]
     payload = {"payload": {"count": 1, "listens": listens}}

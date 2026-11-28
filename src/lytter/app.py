@@ -997,17 +997,18 @@ def parse_lb_listens(payload: dict) -> list[dict]:
     """
     listens = []
     for listen in payload.get("payload", {}).get("listens", []):
-        artist_mbids = listen.get("artist_mbids") or []
-        track_mbids = listen.get("mbids") or []
+        meta = listen.get("track_metadata") or {}
+        info = meta.get("additional_info") or {}
+        artist_mbids = info.get("artist_mbids") or []
         listens.append(
             {
-                "artist": listen.get("artist_name") or "",
-                "album": listen.get("release_name") or "",
-                "track": listen.get("track_name") or "",
+                "artist": meta.get("artist_name") or "",
+                "album": meta.get("release_name") or "",
+                "track": meta.get("track_name") or "",
                 "timestamp": int(listen.get("listened_at") or 0),
                 "artist_mbid": artist_mbids[0] if artist_mbids else None,
-                "album_mbid": listen.get("release_mbid"),
-                "track_mbid": track_mbids[0] if track_mbids else None,
+                "album_mbid": info.get("release_mbid"),
+                "track_mbid": info.get("recording_mbid"),
             }
         )
     return listens
@@ -1119,13 +1120,22 @@ class GetScrobbles:
         while url:
             page_num += 1
             print(f"Page {page_num}", end="\r")
-            try:
-                response = requests.get(url, headers=headers, timeout=30)
-                response.raise_for_status()
-                payload = response.json()
-                listens = parse_lb_listens(payload)
-            except Exception as e:
-                print(f"\nError fetching page {page_num}: {e}")
+            payload = None
+            listens = []
+            last_error: Exception | None = None
+            for attempt in range(3):
+                try:
+                    response = requests.get(url, headers=headers, timeout=30)
+                    response.raise_for_status()
+                    payload = response.json()
+                    listens = parse_lb_listens(payload)
+                    last_error = None
+                    break
+                except Exception as e:
+                    last_error = e
+                    _time.sleep(5 * (attempt + 1))
+            if last_error is not None:
+                print(f"\nError fetching page {page_num} after retries: {last_error}")
                 break
 
             page_new_count = 0
@@ -1214,8 +1224,16 @@ class GetScrobbles:
                 print("\nNo new scrobbles found on page, likely up to date")
                 break
 
-            # ListenBrainz serves pages newest first; paging_url leads to older listens
-            url = payload.get("payload", {}).get("paging_url")
+            # ListenBrainz serves pages newest first. The payload carries no
+            # paging_url, so walk back by the oldest listen on this page.
+            if listens:
+                oldest = min(li["timestamp"] for li in listens)
+                url = (
+                    f"{LISTENBRAINZ_API_URL.format(quote(user, safe=''))}"
+                    f"?max_ts={oldest - 1}&count={min(limit, 300)}"
+                )
+            else:
+                url = None
             if url:
                 _time.sleep(self.pause_duration)
 

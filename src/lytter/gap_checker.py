@@ -82,16 +82,17 @@ def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
 
         listens = payload.get("payload", {}).get("listens") or []
         for listen in listens:
-            artist_mbids = listen.get("artist_mbids") or []
-            track_mbids = listen.get("mbids") or []
+            meta = listen.get("track_metadata") or {}
+            info = meta.get("additional_info") or {}
+            artist_mbids = info.get("artist_mbids") or []
             all_scrobbles.append(
                 {
-                    "artist": listen.get("artist_name") or "",
+                    "artist": meta.get("artist_name") or "",
                     "artist_mbid": artist_mbids[0] if artist_mbids else None,
-                    "album": listen.get("release_name") or "",
-                    "album_mbid": listen.get("release_mbid"),
-                    "track": listen.get("track_name") or "",
-                    "track_mbid": track_mbids[0] if track_mbids else None,
+                    "album": meta.get("release_name") or "",
+                    "album_mbid": info.get("release_mbid"),
+                    "track": meta.get("track_name") or "",
+                    "track_mbid": info.get("recording_mbid"),
                     "timestamp": int(listen.get("listened_at") or 0),
                 }
             )

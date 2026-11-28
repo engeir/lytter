@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line utility to update the Last.fm database."""
+"""Command-line utility to update the scrobbles database."""
 
 import argparse
 import sqlite3
@@ -21,8 +21,8 @@ def remove_corrupt_timestamps() -> int:
 
 
 def main():
-    """Update the Last.fm scrobbles database."""
-    parser = argparse.ArgumentParser(description="Update Last.fm scrobbles database")
+    """Update the scrobbles database."""
+    parser = argparse.ArgumentParser(description="Update scrobbles database")
     parser.add_argument(
         "--full",
         action="store_true",
@@ -60,7 +60,7 @@ def main():
 
     if args.full:
         print("🔄 Starting FULL database update...")
-        print("⚠️  This will download your entire Last.fm history and may take a while!")
+        print("⚠️  This will download your entire listen history and may take a while!")
         confirm = input("Are you sure? (y/N): ")
         if confirm.lower() != "y":
             print("Cancelled.")

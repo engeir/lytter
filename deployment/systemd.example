@@ -1,8 +1,8 @@
-# Example systemd service for Last.fm stats app
+# Example systemd service for the stats app
 # Save as /etc/systemd/system/lytter.service
 
 [Unit]
-Description=Last.fm Stats Web Application
+Description=Music Stats Web Application
 After=network.target
 
 [Service]

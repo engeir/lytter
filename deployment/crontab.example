@@ -1,4 +1,4 @@
-# Last.fm Stats - Automated Maintenance Cron Jobs
+# Lytter - Automated Maintenance Cron Jobs
 # Add these lines to your crontab (crontab -e) for automatic updates
 # Replace /path/to/lytter with your actual project path
 
@@ -24,4 +24,4 @@
 # Conservative setup - updates twice daily (6 AM and 6 PM)
 # 0 6,18 * * * cd /path/to/lytter && /usr/bin/uv run python cron_updater.py >> /var/log/lytter-cron.log 2>&1
 
-# Note: Make sure your system timezone matches your Last.fm timezone for accurate logging
+# Note: Make sure your system timezone matches your scrobble timezone for accurate logging

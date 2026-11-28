@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Background service for automatic Last.fm database updates."""
+"""Background service for automatic scrobble database updates."""
 
 import logging
 
@@ -40,7 +40,7 @@ def update_database():
 
 def main():
     """Run the scheduler for background updates."""
-    logger.info("🚀 Starting Last.fm background updater")
+    logger.info("🚀 Starting background updater")
     logger.info("Schedule: Every hour")
 
     scheduler = BlockingScheduler()
@@ -50,7 +50,7 @@ def main():
         update_database,
         CronTrigger(minute=5),  # Run at 5 minutes past each hour
         id="hourly_update",
-        name="Hourly Last.fm Update",
+        name="Hourly Scrobble Update",
         misfire_grace_time=300,  # Allow up to 5 minutes delay
     )
 

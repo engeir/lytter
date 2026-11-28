@@ -1,6 +1,6 @@
 # lytter
 
-Last.fm statistics dashboard built with FastAPI. Tracks scrobbles, displays listening
+Music statistics dashboard built with FastAPI. Tracks scrobbles, displays listening
 history, and generates music stats with Plotly visualizations.
 
 ## Configuration
@@ -8,12 +8,10 @@ history, and generates music stats with Plotly visualizations.
 Create `.env` with:
 
 ```bash
-API_KEY=your_lastfm_api_key
-API_SECRET=your_lastfm_api_secret
-USER_NAME=your_lastfm_username
-PASSWORD=your_lastfm_password
-GENIUS_TOKEN=your_genius_api_token        # optional, for lyrics
-SPOTIFY_CLIENT_ID=your_spotify_client_id  # optional, improves duration accuracy
+LISTENBRAINZ_USER_NAME=your_listenbrainz_username
+LISTENBRAINZ_TOKEN=your_listenbrainz_token   # optional, raises rate limits
+GENIUS_TOKEN=your_genius_api_token           # optional, for lyrics
+SPOTIFY_CLIENT_ID=your_spotify_client_id     # optional, improves duration accuracy
 SPOTIFY_CLIENT_SECRET=your_spotify_client_secret
 ```
 
@@ -140,7 +138,8 @@ uv run python -m lytter.cron_updater
 
 - **Framework**: FastAPI with Jinja2 templates + HTMX
 - **Database**: SQLite (music.db)
-- **APIs**: Last.fm API (via pylast), Genius API (lyrics)
+- **APIs**: ListenBrainz API (listens, now playing, stats), MusicBrainz (tags, bio,
+  MBIDs), Spotify (art, popularity), Genius API (lyrics)
 - **Visualizations**: Plotly charts
 - **Styling**: Centralized CSS with variables (GitHub Dark theme)
 - **Deployment**: Single Docker container
@@ -157,6 +156,6 @@ uv run python -m lytter.cron_updater
 
 ## References
 
-- [Last.fm API analysis](https://geoffboeing.com/2016/05/analyzing-lastfm-history/)
+- [ListenBrainz API docs](https://listenbrainz.readthedocs.io/en/latest/users/api/)
 - [Icons: Lucide](https://lucide.dev/)
 - [Mise task runner](https://mise.jdx.dev/)

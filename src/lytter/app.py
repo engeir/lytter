@@ -1,4 +1,4 @@
-"""Simple FastAPI application for Last.fm stats."""
+"""Simple FastAPI application for personal music statistics."""
 
 import datetime
 import json
@@ -11,9 +11,8 @@ import unicodedata
 from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import TypedDict
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
-import pylast
 import requests
 import uvicorn
 from dotenv import load_dotenv
@@ -22,7 +21,7 @@ from rapidfuzz import fuzz, process
 try:
     import lyricsgenius as _lyricsgenius
 except ImportError:
-    _lyricsgenius = None
+    _lyricsgenius = None  # type: ignore[no-redef]
 
 try:
     import pandas as pd
@@ -44,24 +43,9 @@ _PKG_DIR = Path(__file__).parent
 DB_NAME = Path("music.db")
 
 # Configuration
-API_KEY = os.environ.get("API_KEY", "")
-API_SECRET = os.environ.get("API_SECRET", "")
-USER_NAME = os.environ.get("USER_NAME", "")
-PASSWORD = os.environ.get("PASSWORD", "")
-PASSWORD_HASH = pylast.md5(PASSWORD) if PASSWORD else ""
 UPDATE_PASSWORD = os.environ.get("UPDATE_PASSWORD")
 
-# pylast network (will fail at runtime if env vars not set)
-network = pylast.LastFMNetwork(
-    api_key=API_KEY,
-    api_secret=API_SECRET,
-    username=USER_NAME,
-    password_hash=PASSWORD_HASH,
-)
-
-app = FastAPI(
-    title="Last.fm Stats", description="Personal Last.fm statistics dashboard"
-)
+app = FastAPI(title="Music Stats", description="Personal music statistics dashboard")
 
 # Setup templates and static files
 templates = Jinja2Templates(directory=str(_PKG_DIR / "templates"))
@@ -82,15 +66,19 @@ MINIMUM_VALID_TIMESTAMP = 946684800
 # Scrobbles of the same artist+album+track within this window are considered duplicates
 DUPLICATE_WINDOW_SECONDS = 60
 MUSICBRAINZ_USER_AGENT = "lytter/1.0 (https://github.com/engeir/lytter)"
+# MusicBrainz rate limit: 1 req/sec
+MUSICBRAINZ_RATE_LIMIT_SECONDS = 1.1
 MUSICBRAINZ_SEARCH_URL = "https://musicbrainz.org/ws/2/recording/"
 DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
+LISTENBRAINZ_API_URL = "https://api.listenbrainz.org/1/user/{}/listens"
+# shortcut: the algorithm name is a generated model name, recheck when ListenBrainz re-trains their similarity models
+LB_SIMILAR_ARTISTS_ALGORITHM = "session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30"
 DURATION_RETRY_DAYS = 30
 LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
 METADATA_RETRY_DAYS = 30
-# pylast builds a new HTTP client for each call, so one call costs about a second
 NOW_PLAYING_CACHE_SECONDS = 25
 
 _spotify_token: dict[str, object] = {}  # keys: access_token, expires_at
@@ -574,7 +562,7 @@ def _fetch_duration_from_mb(artist: str, track: str, mbid: str | None) -> int | 
             length = resp.json().get("length")
             if length:
                 return int(length)
-        _time.sleep(1.1)
+        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     search_title = _normalize_title(track)
     # 2. Spotify
     result = _spotify_search(artist, search_title)
@@ -584,12 +572,12 @@ def _fetch_duration_from_mb(artist: str, track: str, mbid: str | None) -> int | 
     result = _deezer_search(artist, search_title)
     if result:
         return result
-    _time.sleep(1.1)
+    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     # 4. MusicBrainz name search, full title (date-normalized)
     result = _mb_name_search(artist, search_title)
     if result:
         return result
-    _time.sleep(1.1)
+    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     # 5. MusicBrainz name search, cleaned title (non-live suffixes stripped)
     cleaned = _clean_track_title(search_title)
     if cleaned:
@@ -602,7 +590,7 @@ def _fetch_duration_from_mb(artist: str, track: str, mbid: str | None) -> int | 
 def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None:
     """Fetch real duration for (artist, track, mbid_or_None) pairs and cache them.
 
-    Tries MusicBrainz MBID lookup, then MusicBrainz name search, then pylast.
+    Tries MusicBrainz MBID lookup, then MusicBrainz name search, then Spotify.
     Uses INSERT OR REPLACE so retries can overwrite stale NULL entries.
     """
     with sqlite3.connect(DB_NAME) as conn:
@@ -614,9 +602,6 @@ def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None
                 duration_ms = _fuzzy_cache_lookup(conn, artist, track)
                 if duration_ms is None:
                     duration_ms = _fetch_duration_from_mb(artist, track, mbid)
-                if duration_ms is None:
-                    raw = network.get_track(artist, track).get_duration()
-                    duration_ms = int(raw) if raw else None
             except Exception:
                 pass
             cursor.execute(
@@ -624,7 +609,7 @@ def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None
                 (artist, track, duration_ms, int(_time.time())),
             )
             conn.commit()
-            _time.sleep(1.1)  # MusicBrainz rate limit: 1 req/sec
+            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
 
 
 def fetch_and_cache_lyrics(artist: str, track: str) -> None:
@@ -659,18 +644,54 @@ def fetch_and_cache_lyrics(artist: str, track: str) -> None:
         )
 
 
+def find_artist_mbid(artist: str) -> str | None:
+    """Find the MusicBrainz artist MBID for an artist name.
+
+    Respects the MusicBrainz rate limit: sleeps once after the search call.
+    """
+    try:
+        url = (
+            "https://musicbrainz.org/ws/2/artist"
+            f"?query=artist:%22{quote(artist)}%22&fmt=json&limit=1"
+        )
+        resp = requests.get(
+            url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+        )
+        resp.raise_for_status()
+        artists = resp.json().get("artists") or []
+        if artists:
+            return str(artists[0]["id"])
+    except Exception as e:
+        print(f"Error searching MusicBrainz for {artist}: {e}")
+    finally:
+        _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+    return None
+
+
 def fetch_and_cache_artist_genres(artist: str) -> None:
-    """Fetch Last.fm tags for an artist and cache in the database.
+    """Fetch MusicBrainz tags for an artist and cache in the database.
 
     Stores an empty list if the lookup fails, to avoid hammering the API.
     Retried after GENRES_RETRY_DAYS if empty.
     """
     tags: list[dict[str, object]] = []
     try:
-        top_tags = network.get_artist(artist).get_top_tags(limit=10)
-        tags = [{"tag": str(t.item), "weight": int(t.weight)} for t in top_tags]
-    except Exception:
-        pass
+        headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
+        mbid = find_artist_mbid(artist)
+        if mbid:
+            detail_url = f"https://musicbrainz.org/ws/2/artist/{mbid}?inc=tags&fmt=json"
+            detail = requests.get(detail_url, headers=headers, timeout=30)
+            detail.raise_for_status()
+            mb_tags = detail.json().get("tags") or []
+            tags = [
+                {"tag": t["name"], "weight": int(t.get("count") or 0)}
+                for t in sorted(
+                    mb_tags, key=lambda t: t.get("count") or 0, reverse=True
+                )[:10]
+            ]
+    except Exception as e:
+        print(f"Error fetching MusicBrainz tags for {artist}: {e}")
+    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO artist_genres (artist, tags, fetched_at) VALUES (?, ?, ?)",
@@ -801,12 +822,12 @@ def _relative_time(ts: int) -> str:
 def fetch_and_cache_track_metadata(
     artist: str, track: str, mbid: str | None = None
 ) -> None:
-    """Fetch and cache release date, album art, popularity, and global Last.fm stats.
+    """Fetch and cache release date, album art, popularity, and global stats.
 
     Sources tried in order:
     1. Spotify search (art, release_date, popularity) — if configured
     2. MusicBrainz MBID lookup (release_date) — if mbid provided and Spotify missed it
-    3. Last.fm (global_listeners, global_plays)
+    3. ListenBrainz (global_listeners, global_plays, artist level)
 
     Always writes a row so the page stops retrying on failure.
     """
@@ -851,18 +872,27 @@ def fetch_and_cache_track_metadata(
             )
             if resp.status_code == 200:  # noqa: PLR2004
                 release_date = resp.json().get("first-release-date")
-            _time.sleep(1.1)
+            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
         except Exception:
             pass
 
     try:
-        lfm_track = network.get_track(artist, track)
-        raw_listeners = lfm_track.get_listener_count()
-        raw_plays = lfm_track.get_playcount()
-        global_listeners = int(raw_listeners) if raw_listeners else None
-        global_plays = int(raw_plays) if raw_plays else None
-    except Exception:
-        pass
+        artist_mbid = find_artist_mbid(artist)
+        if artist_mbid:
+            resp = requests.get(
+                f"https://api.listenbrainz.org/1/stats/artist/{artist_mbid}/listeners",
+                params={"range": "all_time"},
+                headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            payload = resp.json().get("payload") or {}
+            listeners = payload.get("total_user_count")
+            plays = payload.get("total_listen_count")
+            global_listeners = int(listeners) if listeners else None
+            global_plays = int(plays) if plays else None
+    except Exception as e:
+        print(f"Error fetching ListenBrainz stats for {artist}: {e}")
 
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
@@ -884,25 +914,97 @@ def fetch_and_cache_track_metadata(
 
 
 def fetch_and_cache_artist_metadata(artist: str) -> None:
-    """Fetch and cache artist bio and similar artists from Last.fm.
+    """Fetch and cache artist bio from Wikipedia and similar artists from ListenBrainz.
 
     Always writes a row (NULLs on failure) so the page stops retrying.
     """
     bio: str | None = None
     similar: list[dict[str, object]] = []
     try:
-        lfm_artist = network.get_artist(artist)
-        raw_bio = lfm_artist.get_bio_summary()
-        if raw_bio:
-            # Strip HTML tags
-            bio = re.sub(r"<[^>]+>", "", raw_bio).strip() or None
-        similar_items = lfm_artist.get_similar(limit=5)
-        similar = [
-            {"artist": str(s.item), "match": round(float(s.match), 2)}
-            for s in similar_items
-        ]
-    except Exception:
-        pass
+        artist_mbid = find_artist_mbid(artist)
+    except Exception as e:
+        print(f"Error finding MusicBrainz artist {artist}: {e}")
+        artist_mbid = None
+    if artist_mbid:
+        try:
+            url = (
+                "https://labs.api.listenbrainz.org/similar-artists/json"
+                f"?artist_mbids={artist_mbid}&algorithm={LB_SIMILAR_ARTISTS_ALGORITHM}"
+            )
+            resp = requests.get(
+                url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+            )
+            resp.raise_for_status()
+            # Labs scores are unbounded counts; normalise against the top score
+            items = [
+                item
+                for item in (resp.json() or [])
+                if item.get("name") and item.get("score") is not None
+            ]
+            top = max(1, max((item["score"] for item in items), default=1))
+            similar = [
+                {"artist": item["name"], "match": round(item["score"] / top, 2)}
+                for item in items[:5]
+            ]
+        except Exception as e:
+            print(f"Error fetching similar artists for {artist}: {e}")
+        try:
+            rels_url = (
+                f"https://musicbrainz.org/ws/2/artist/{artist_mbid}"
+                "?inc=url-rels&fmt=json"
+            )
+            rels_resp = requests.get(
+                rels_url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+            )
+            rels_resp.raise_for_status()
+            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+            relations = rels_resp.json().get("relations") or []
+            wiki_url = next(
+                (
+                    r["url"]["resource"]
+                    for r in relations
+                    if r.get("type") == "wikipedia"
+                    and "en.wikipedia.org" in (r.get("url", {}).get("resource") or "")
+                ),
+                None,
+            )
+            if not wiki_url:
+                # Many MB artists link Wikipedia through a wikidata relation
+                wikidata_url = next(
+                    (
+                        r["url"]["resource"]
+                        for r in relations
+                        if r.get("type") == "wikidata"
+                    ),
+                    None,
+                )
+                if wikidata_url:
+                    qid = wikidata_url.rsplit("/wiki/", 1)[-1]
+                    entity = requests.get(
+                        f"https://www.wikidata.org/wiki/Special:EntityData/{qid}.json",
+                        headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                        timeout=30,
+                    )
+                    entity.raise_for_status()
+                    entities = entity.json().get("entities", {}).get(qid, {})
+                    title = entities.get("sitelinks", {}).get("enwiki", {}).get("title")
+                    if title:
+                        wiki_url = (
+                            f"https://en.wikipedia.org/wiki/{quote(title, safe='')}"
+                        )
+            if wiki_url:
+                # Relations arrive percent-encoded; unquote once, then quote safely
+                title = unquote(wiki_url.rsplit("/wiki/", 1)[-1])
+                summary = requests.get(
+                    "https://en.wikipedia.org/api/rest_v1/page/summary/"
+                    f"{quote(title, safe='')}",
+                    headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                    timeout=30,
+                )
+                summary.raise_for_status()
+                bio = summary.json().get("extract") or None
+        except Exception as e:
+            print(f"Error fetching Wikipedia bio for {artist}: {e}")
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO artist_metadata (artist, bio, similar_artists, fetched_at) VALUES (?, ?, ?, ?)",
@@ -910,12 +1012,40 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
         )
 
 
+def parse_lb_listens(payload: dict) -> list[dict]:
+    """Flatten a ListenBrainz listens payload into plain scrobble dicts.
+
+    Keys: artist, album, track, timestamp, artist_mbid, album_mbid, track_mbid.
+    Missing release data comes through as an empty album and a NULL album MBID.
+    """
+    listens = []
+    for listen in payload.get("payload", {}).get("listens", []):
+        meta = listen.get("track_metadata") or {}
+        info = meta.get("additional_info") or {}
+        mapping = info.get("mbid_mapping") or {}
+        artist_mbids = info.get("artist_mbids") or mapping.get("artist_mbids") or []
+        release_mbid = info.get("release_mbid") or mapping.get("release_mbid")
+        listens.append(
+            {
+                "artist": meta.get("artist_name") or "",
+                "album": meta.get("release_name") or "",
+                "track": meta.get("track_name") or "",
+                "timestamp": int(listen.get("listened_at") or 0),
+                "artist_mbid": artist_mbids[0] if artist_mbids else None,
+                "album_mbid": release_mbid,
+                "track_mbid": info.get("recording_mbid")
+                or mapping.get("recording_mbid"),
+            }
+        )
+    return listens
+
+
 class GetScrobbles:
     """Download and update your scrobbles."""
 
     def __init__(self):
-        self.pause_duration = 0.2
-        self.method = "recenttracks"
+        # ListenBrainz asks for at most one request per second from clients without a token
+        self.pause_duration = 1.0
 
     def _is_near_duplicate(
         self,
@@ -981,14 +1111,18 @@ class GetScrobbles:
         *,
         full: bool = False,
     ) -> int:
-        """Get scrobbles via the lastfm API.
+        """Get scrobbles via the ListenBrainz API.
 
         Returns the number of new scrobbles added.
 
-        For incremental updates, this will only fetch new scrobbles since the last update.
-        For full updates, this will fetch all scrobbles (use with caution).
+        For incremental updates, this fetches the most recent listens and stops
+        when it hits CONSECUTIVE_SCROBBLES_THRESHOLD existing ones.
+        For full updates, this walks back through every page (use with caution).
         """
-        url = "https://ws.audioscrobbler.com/2.0/?method=user.get{}&user={}&api_key={}&limit={}&extended={}&page={}&format=json"
+        user = os.environ.get("LISTENBRAINZ_USER_NAME", "")
+        if not user:
+            print("LISTENBRAINZ_USER_NAME is not set, cannot fetch listens")
+            return 0
 
         # Get the latest timestamp for incremental updates
         latest_timestamp = 0
@@ -1000,64 +1134,46 @@ class GetScrobbles:
                 latest_date = datetime.datetime.fromtimestamp(latest_timestamp)
                 print(f"Last scrobble: {latest_date}")
 
-        # Make first request to get total pages
-        try:
-            request_url = url.format(
-                self.method, USER_NAME, API_KEY, limit, extended, page
-            )
-            response = requests.get(request_url, timeout=30)
-            response.raise_for_status()
-            data = response.json()
-        except Exception as e:
-            print(f"Error fetching from Last.fm API: {e}")
-            return 0
+        headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
+        if os.environ.get("LISTENBRAINZ_TOKEN", ""):
+            headers["Authorization"] = f"Token {os.environ['LISTENBRAINZ_TOKEN']}"
 
-        total_pages = int(data[self.method]["@attr"]["totalPages"])
-        if pages > 0:
-            total_pages = min([total_pages, pages])
+        url = f"{LISTENBRAINZ_API_URL.format(quote(user, safe=''))}?count={min(limit, 300)}"
+        new_scrobbles_count = 0
+        consecutive_old_scrobbles = 0
+        page_num = 0
 
-        if not full:
-            # For incremental updates, limit pages since newest scrobbles come first
-            total_pages = min(total_pages, 5)  # Only check first 5 pages
-            print(f"Incremental update: checking first {total_pages} pages")
-        else:
-            print(f"Full update: {total_pages} total pages to retrieve")
-
-        with sqlite3.connect(DB_NAME) as conn:
-            cursor = conn.cursor()
-
-            new_scrobbles_count = 0
-            consecutive_old_scrobbles = 0
-
-            # Request each page of data
-            for page_ in range(1, int(total_pages) + 1):
-                print(f"Page {page_}/{total_pages}", end="\r")
+        while url:
+            page_num += 1
+            print(f"Page {page_num}", end="\r")
+            payload = None
+            listens = []
+            last_error: Exception | None = None
+            for attempt in range(3):
                 try:
-                    request_url = url.format(
-                        self.method, USER_NAME, API_KEY, limit, extended, page_
-                    )
-                    response = requests.get(request_url, timeout=30)
+                    response = requests.get(url, headers=headers, timeout=30)
                     response.raise_for_status()
-                    scrobbles = response.json()
+                    payload = response.json()
+                    listens = parse_lb_listens(payload)
+                    last_error = None
+                    break
                 except Exception as e:
-                    print(f"\nError fetching page {page_}: {e}")
-                    continue
+                    last_error = e
+                    _time.sleep(5 * (attempt + 1))
+            if last_error is not None:
+                print(f"\nError fetching page {page_num} after retries: {last_error}")
+                break
 
-                page_new_count = 0
-                for scrobble in scrobbles[self.method]["track"]:
-                    # Skip now playing tracks
-                    if (
-                        "@attr" in scrobble
-                        and scrobble["@attr"]["nowplaying"] == "true"
-                    ):
-                        continue
-
-                    scrobble_timestamp = int(scrobble["date"]["uts"])
+            page_new_count = 0
+            with sqlite3.connect(DB_NAME) as conn:
+                cursor = conn.cursor()
+                for listen in listens:
+                    scrobble_timestamp = listen["timestamp"]
 
                     if scrobble_timestamp < MINIMUM_VALID_TIMESTAMP:
                         print(
                             f"\nSkipping scrobble with corrupt timestamp {scrobble_timestamp} "
-                            f"({scrobble['artist']['#text']} - {scrobble['name']})"
+                            f"({listen['artist']} - {listen['track']})"
                         )
                         continue
 
@@ -1083,9 +1199,9 @@ class GetScrobbles:
                         continue
 
                     # Extract scrobble data
-                    artist_raw = clean_artist_name(scrobble["artist"]["#text"])
-                    album_raw = scrobble["album"]["#text"]
-                    track_raw = scrobble["name"]
+                    artist_raw = clean_artist_name(listen["artist"])
+                    album_raw = listen["album"]
+                    track_raw = listen["track"]
                     artist_key = normalize_name(artist_raw, "artist")
                     album_key = normalize_name(album_raw or "", "album")
                     track_key = normalize_name(track_raw, "track")
@@ -1111,11 +1227,11 @@ class GetScrobbles:
                          """,
                             (
                                 artist_raw,
-                                scrobble["artist"]["mbid"],
+                                listen["artist_mbid"],
                                 album_raw,
-                                scrobble["album"]["mbid"],
+                                listen["album_mbid"],
                                 track_raw,
-                                scrobble["mbid"],
+                                listen["track_mbid"],
                                 scrobble_timestamp,
                                 artist_key,
                                 album_key,
@@ -1129,12 +1245,23 @@ class GetScrobbles:
                         print(f"\nDatabase error: {e}")
                         conn.rollback()
 
-                # For incremental updates, if we found no new scrobbles on this page, likely done
-                if not full and page_new_count == 0:
-                    print(
-                        f"\nNo new scrobbles found on page {page_}, likely up to date"
-                    )
-                    break
+            # For incremental updates, if we found no new scrobbles on this page, likely done
+            if not full and page_new_count == 0:
+                print("\nNo new scrobbles found on page, likely up to date")
+                break
+
+            # ListenBrainz serves pages newest first. The payload carries no
+            # paging_url, so walk back by the oldest listen on this page.
+            if listens:
+                oldest = min(li["timestamp"] for li in listens)
+                url = (
+                    f"{LISTENBRAINZ_API_URL.format(quote(user, safe=''))}"
+                    f"?max_ts={oldest - 1}&count={min(limit, 300)}"
+                )
+            else:
+                url = None
+            if url:
+                _time.sleep(self.pause_duration)
 
         print(f"\nUpdate complete! Added {new_scrobbles_count} new scrobbles.")
         return new_scrobbles_count
@@ -1278,17 +1405,24 @@ def get_now_playing() -> dict[str, str] | None:
 
     current_track = None
     try:
-        now_playing = network.get_user(USER_NAME).get_now_playing()
-        if now_playing:
-            current_track = {
-                "artist": str(now_playing.artist),
-                "title": str(now_playing.title),
-                "album": str(now_playing.get_album())
-                if now_playing.get_album()
-                else "Unknown",
-            }
-    except Exception:
-        pass
+        user = os.environ.get("LISTENBRAINZ_USER_NAME", "")
+        if user:
+            resp = requests.get(
+                f"https://api.listenbrainz.org/1/user/{quote(user, safe='')}/playing-now",
+                headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            listens = (resp.json().get("payload") or {}).get("listens") or []
+            if listens:
+                meta = listens[0].get("track_metadata") or {}
+                current_track = {
+                    "artist": meta.get("artist_name") or "Unknown",
+                    "title": meta.get("track_name") or "Unknown",
+                    "album": meta.get("release_name") or "Unknown",
+                }
+    except Exception as e:
+        print(f"Error fetching now playing: {e}")
 
     _now_playing_cache["track"] = current_track
     _now_playing_cache["expires_at"] = _time.time() + NOW_PLAYING_CACHE_SECONDS

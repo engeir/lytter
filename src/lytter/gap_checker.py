@@ -4,6 +4,7 @@
 import argparse
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -13,8 +14,7 @@ from lytter.app import DB_NAME, clean_artist_name, normalize_name
 
 load_dotenv()
 
-API_KEY = os.environ.get("API_KEY")
-USER_NAME = os.environ.get("USER_NAME")
+USER_NAME = os.environ.get("LISTENBRAINZ_USER_NAME")
 
 
 def find_timestamp_gaps(hours_back=24, gap_threshold=3600):
@@ -59,60 +59,67 @@ def find_timestamp_gaps(hours_back=24, gap_threshold=3600):
 
 
 def fetch_scrobbles_in_range(from_timestamp, to_timestamp):
-    """Fetch scrobbles from Last.fm API in a specific time range."""
-    url = "https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user={}&api_key={}&limit=200&from={}&to={}&page={}&format=json"
-
+    """Fetch listens from the ListenBrainz API in a specific time range."""
     all_scrobbles = []
-    page = 1
 
-    while True:
+    if not USER_NAME:
+        print("LISTENBRAINZ_USER_NAME is not set, cannot fetch listens")
+        return all_scrobbles
+
+    url = (
+        f"https://api.listenbrainz.org/1/user/{USER_NAME}/listens"
+        f"?max_ts={to_timestamp}&count=100"
+    )
+
+    while url:
         try:
-            request_url = url.format(
-                USER_NAME, API_KEY, from_timestamp, to_timestamp, page
+            response = requests.get(
+                url,
+                headers={"User-Agent": "lytter/1.0 (https://github.com/engeir/lytter)"},
+                timeout=30,
             )
-            response = requests.get(request_url, timeout=30)
             response.raise_for_status()
-            data = response.json()
-
-            if "recenttracks" not in data or "track" not in data["recenttracks"]:
-                break
-
-            tracks = data["recenttracks"]["track"]
-            if not tracks:
-                break
-
-            # If it's a single track, make it a list
-            if isinstance(tracks, dict):
-                tracks = [tracks]
-
-            for track in tracks:
-                # Skip now playing
-                if "@attr" in track and track["@attr"].get("nowplaying") == "true":
-                    continue
-
-                if "date" in track:
-                    all_scrobbles.append(
-                        {
-                            "artist": track["artist"]["#text"],
-                            "artist_mbid": track["artist"]["mbid"],
-                            "album": track["album"]["#text"],
-                            "album_mbid": track["album"]["mbid"],
-                            "track": track["name"],
-                            "track_mbid": track["mbid"],
-                            "timestamp": int(track["date"]["uts"]),
-                        }
-                    )
-
-            # Check if we have more pages
-            total_pages = int(data["recenttracks"]["@attr"]["totalPages"])
-            if page >= total_pages:
-                break
-
-            page += 1
-
+            payload = response.json()
         except Exception as e:
-            print(f"Error fetching page {page}: {e}")
+            print(f"Error fetching listens: {e}")
             break
+
+        listens = payload.get("payload", {}).get("listens") or []
+        for listen in listens:
+            meta = listen.get("track_metadata") or {}
+            info = meta.get("additional_info") or {}
+            mapping = info.get("mbid_mapping") or {}
+            artist_mbids = info.get("artist_mbids") or mapping.get("artist_mbids") or []
+            all_scrobbles.append(
+                {
+                    "artist": meta.get("artist_name") or "",
+                    "artist_mbid": artist_mbids[0] if artist_mbids else None,
+                    "album": meta.get("release_name") or "",
+                    "album_mbid": info.get("release_mbid")
+                    or mapping.get("release_mbid"),
+                    "track": meta.get("track_name") or "",
+                    "track_mbid": info.get("recording_mbid")
+                    or mapping.get("recording_mbid"),
+                    "timestamp": int(listen.get("listened_at") or 0),
+                }
+            )
+
+        # Keep only listens inside the requested range
+        all_scrobbles = [
+            row for row in all_scrobbles if row["timestamp"] >= from_timestamp
+        ]
+
+        # ListenBrainz serves pages newest first; walk back by the oldest listen
+        if not listens:
+            break
+        oldest = min(int(li.get("listened_at") or 0) for li in listens)
+        if oldest <= from_timestamp:
+            break
+        url = (
+            f"https://api.listenbrainz.org/1/user/{USER_NAME}/listens"
+            f"?max_ts={oldest - 1}&count=100"
+        )
+        time.sleep(1)
 
     return all_scrobbles
 

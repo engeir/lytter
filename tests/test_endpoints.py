@@ -49,28 +49,37 @@ class _FakeTrack:
         return None
 
 
-class _FakeNetwork:
-    """Minimal pylast network that counts now-playing calls."""
-
-    def __init__(self, calls: list[int]) -> None:
-        self.calls = calls
-
-    def get_user(self, _name):
-        """Return a user whose now-playing track counts each call."""
-        calls = self.calls
-
-        class _User:
-            def get_now_playing(self):
-                calls.append(1)
-                return _FakeTrack()
-
-        return _User()
-
-
 def test_index_caches_now_playing(client, monkeypatch):
-    """A second page load within the cache window does not call Last.fm."""
-    calls: list[int] = []
-    monkeypatch.setattr(app_module, "network", _FakeNetwork(calls))
+    """A second page load within the cache window does not call ListenBrainz."""
+    calls: list[str] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "payload": {
+                    "listens": [
+                        {
+                            "track_metadata": {
+                                "track_name": _FakeTrack.title,
+                                "artist_name": _FakeTrack.artist,
+                                "release_name": None,
+                            }
+                        }
+                    ]
+                }
+            }
+
+    def fake_get(url, *args, **kwargs):
+        calls.append(url)
+        return FakeResponse()
+
+    monkeypatch.setenv("LISTENBRAINZ_USER_NAME", "testuser")
+    monkeypatch.setattr("requests.get", fake_get)
     app_module._now_playing_cache.clear()
 
     first = client.get("/")

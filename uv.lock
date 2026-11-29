@@ -772,7 +772,7 @@ wheels = [
 
 [[package]]
 name = "lytter"
-version = "2026.11.3"
+version = "2026.11.5"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

@@ -10,6 +10,7 @@ import threading
 import time as _time
 import unicodedata
 from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TypedDict
 from urllib.parse import quote, unquote
@@ -84,6 +85,22 @@ LYRICS_RETRY_DAYS = 90
 GENRES_RETRY_DAYS = 90
 METADATA_RETRY_DAYS = 30
 NOW_PLAYING_CACHE_SECONDS = 25
+
+# Background fetches sleep and wait on locks; keep them off the request threadpool
+_fetch_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="lytter-fetch")
+
+
+def _bg(fn, *args) -> None:
+    """Run a fetch task in the dedicated pool and log any crash."""
+    future = _fetch_pool.submit(fn, *args)
+    future.add_done_callback(_log_task_error)
+
+
+def _log_task_error(future) -> None:
+    """Print the exception of a failed background fetch, if any."""
+    error = future.exception()
+    if error is not None:
+        print(f"Background fetch error: {error}")
 
 _spotify_token: dict[str, object] = {}  # keys: access_token, expires_at
 _now_playing_cache: dict[str, object] = {}  # keys: track, expires_at
@@ -1547,7 +1564,7 @@ async def artist_stats(
         ][:10]
 
     if missing:
-        background_tasks.add_task(fetch_and_cache_durations, missing)
+        background_tasks.add_task(_bg, fetch_and_cache_durations, missing)
 
     # Genre tags
     with sqlite3.connect(DB_NAME) as conn:
@@ -1556,7 +1573,7 @@ async def artist_stats(
             (artist_name,),
         ).fetchone()
     if genre_row is None:
-        background_tasks.add_task(fetch_and_cache_artist_genres, artist_name)
+        background_tasks.add_task(_bg, fetch_and_cache_artist_genres, artist_name)
         genres: list[dict[str, object]] = []
         genres_fetched = False
     else:
@@ -1567,7 +1584,7 @@ async def artist_stats(
                 conn.execute(
                     "DELETE FROM artist_genres WHERE artist = ?", (artist_name,)
                 )
-            background_tasks.add_task(fetch_and_cache_artist_genres, artist_name)
+            background_tasks.add_task(_bg, fetch_and_cache_artist_genres, artist_name)
             genres_fetched = False
 
     # Artist metadata (bio + similar artists)
@@ -1577,7 +1594,7 @@ async def artist_stats(
             (artist_name,),
         ).fetchone()
     if meta_row is None:
-        background_tasks.add_task(fetch_and_cache_artist_metadata, artist_name)
+        background_tasks.add_task(_bg, fetch_and_cache_artist_metadata, artist_name)
         artist_bio: str | None = None
         artist_similar: list[dict[str, object]] = []
         artist_metadata_fetched = False
@@ -1594,7 +1611,7 @@ async def artist_stats(
                 conn.execute(
                     "DELETE FROM artist_metadata WHERE artist = ?", (artist_name,)
                 )
-            background_tasks.add_task(fetch_and_cache_artist_metadata, artist_name)
+            background_tasks.add_task(_bg, fetch_and_cache_artist_metadata, artist_name)
             artist_metadata_fetched = False
 
     return templates.TemplateResponse(
@@ -2482,7 +2499,7 @@ async def album_stats(
     history_json = json.dumps(fig_dict)
 
     if missing:
-        background_tasks.add_task(fetch_and_cache_durations, missing)
+        background_tasks.add_task(_bg, fetch_and_cache_durations, missing)
 
     return templates.TemplateResponse(
         request,
@@ -2555,7 +2572,7 @@ async def song_stats(
 
         if duration_row is None:
             # Not yet fetched — schedule background fetch
-            background_tasks.add_task(
+            background_tasks.add_task(_bg, 
                 fetch_and_cache_durations, [(artist_name, track_name, mbid)]
             )
             listening_time = None
@@ -2572,7 +2589,7 @@ async def song_stats(
                     "DELETE FROM track_durations WHERE artist = ? AND track = ?",
                     (artist_name, track_name),
                 )
-                background_tasks.add_task(
+                background_tasks.add_task(_bg, 
                     fetch_and_cache_durations, [(artist_name, track_name, mbid)]
                 )
 
@@ -2583,7 +2600,7 @@ async def song_stats(
         ).fetchone()
         if lyrics_row is None:
             if os.environ.get("GENIUS_TOKEN"):
-                background_tasks.add_task(
+                background_tasks.add_task(_bg, 
                     fetch_and_cache_lyrics, artist_name, track_name
                 )
             lyrics = None
@@ -2601,7 +2618,7 @@ async def song_stats(
                     (artist_name, track_name),
                 )
                 if os.environ.get("GENIUS_TOKEN"):
-                    background_tasks.add_task(
+                    background_tasks.add_task(_bg, 
                         fetch_and_cache_lyrics, artist_name, track_name
                     )
                 lyrics_fetched = False
@@ -2614,7 +2631,7 @@ async def song_stats(
             (artist_name, track_name),
         ).fetchone()
         if meta_row is None:
-            background_tasks.add_task(
+            background_tasks.add_task(_bg, 
                 fetch_and_cache_track_metadata, artist_name, track_name, mbid
             )
             track_meta: dict[str, object] | None = None
@@ -2636,7 +2653,7 @@ async def song_stats(
                         "DELETE FROM track_metadata WHERE artist = ? AND track = ?",
                         (artist_name, track_name),
                     )
-                    background_tasks.add_task(
+                    background_tasks.add_task(_bg, 
                         fetch_and_cache_track_metadata, artist_name, track_name, mbid
                     )
                     track_meta_fetched = False

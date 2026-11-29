@@ -35,6 +35,8 @@ try:
     from fastapi.responses import HTMLResponse
     from fastapi.staticfiles import StaticFiles
     from fastapi.templating import Jinja2Templates
+
+    from lytter import charts
 except ImportError as e:
     print(f"Import error: {e}")
     print("Please install dependencies with: uv sync")
@@ -4620,6 +4622,40 @@ async def artist_discovery_timeline_chart():
         hovermode="x unified",
     )
     return fig.to_dict()
+
+
+@app.get("/charts", response_class=HTMLResponse)
+async def charts_page(request: Request):
+    """Charts page with the four artist charts."""
+    return templates.TemplateResponse(request, "charts.html", {})
+
+
+@app.get("/charts/discovery-years")
+async def charts_discovery_years():
+    """Scrobbles grouped by the year each artist was discovered."""
+    with sqlite3.connect(DB_NAME) as conn:
+        return charts.discovery_figure(conn).to_dict()
+
+
+@app.get("/charts/diversity")
+async def charts_diversity():
+    """Top-5 share and variety score per month."""
+    with sqlite3.connect(DB_NAME) as conn:
+        return charts.diversity_figure(conn).to_dict()
+
+
+@app.get("/charts/unlikely")
+async def charts_unlikely():
+    """Show the most statistically unlikely artist per month."""
+    with sqlite3.connect(DB_NAME) as conn:
+        return charts.unlikely_figure(conn).to_dict()
+
+
+@app.get("/charts/race")
+async def charts_race():
+    """Show the animated race chart of the top artists per month."""
+    with sqlite3.connect(DB_NAME) as conn:
+        return charts.race_figure(conn).to_dict()
 
 
 @app.get("/all-time", response_class=HTMLResponse)

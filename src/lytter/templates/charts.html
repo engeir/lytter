@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+
+{% block title %}Charts - Music Stats{% endblock %}
+
+{% block content %}
+  <div class="row mb-4">
+    <div class="col-12">
+      <h1>Charts</h1>
+      <p class="text-muted">Artist charts over your whole listening history.</p>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="col-12 mb-4">
+      <div class="card">
+        <div class="card-body">
+          <h5 class="card-title">Scrobbles by discovery year</h5>
+          <p class="text-muted small">Each scrobble counts under the year you first heard the artist.</p>
+          <div id="discovery-years-chart"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-12 mb-4">
+      <div class="card">
+        <div class="card-body">
+          <h5 class="card-title">Listening diversity</h5>
+          <p class="text-muted small">Top 5 artist share and variety score per month.</p>
+          <div id="diversity-chart"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-12 mb-4">
+      <div class="card">
+        <div class="card-body">
+          <h5 class="card-title">Most statistically unlikely per month</h5>
+          <p class="text-muted small">The artist that beat its own average the hardest.</p>
+          <div id="unlikely-chart"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-12 mb-4">
+      <div class="card">
+        <div class="card-body">
+          <h5 class="card-title">Race chart</h5>
+          <p class="text-muted small">
+            Cumulative artist totals per month. Use the slider or the play button to animate.
+          </p>
+          <div id="race-chart"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    fetch('/charts/discovery-years')
+      .then(r => r.json())
+      .then(data => {
+        Plotly.newPlot('discovery-years-chart', data, { responsive: true, displayModeBar: false });
+      });
+
+    fetch('/charts/diversity')
+      .then(r => r.json())
+      .then(data => {
+        Plotly.newPlot('diversity-chart', data, { responsive: true, displayModeBar: false });
+      });
+
+    fetch('/charts/unlikely')
+      .then(r => r.json())
+      .then(data => {
+        Plotly.newPlot('unlikely-chart', data, { responsive: true, displayModeBar: false });
+      });
+
+    fetch('/charts/race')
+      .then(r => r.json())
+      .then(data => {
+        Plotly.newPlot('race-chart', data, { responsive: true, displayModeBar: false });
+      });
+  </script>
+{% endblock %}

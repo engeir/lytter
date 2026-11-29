@@ -29,6 +29,7 @@ try:
     import plotly.express as px
     import plotly.graph_objects as go
     from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+    from fastapi.concurrency import run_in_threadpool
     from fastapi.middleware.gzip import GZipMiddleware
     from fastapi.responses import HTMLResponse
     from fastapi.staticfiles import StaticFiles
@@ -625,14 +626,13 @@ def fetch_and_cache_lyrics(artist: str, track: str) -> None:
     if not genius_token or _lyricsgenius is None:
         return
 
-    genius = _lyricsgenius.Genius(
-        genius_token,
-        verbose=False,
-        remove_section_headers=False,
-        skip_non_songs=True,
-    )
     lyrics: str | None = None
     try:
+        genius = _lyricsgenius.Genius(
+            genius_token,
+            remove_section_headers=False,
+            skip_non_songs=True,
+        )
         song = genius.search_song(track, artist)
         if song and song.lyrics:
             # lyricsgenius appends "X Embed" at the end — strip it
@@ -695,8 +695,10 @@ def fetch_and_cache_artist_genres(artist: str) -> None:
         mbid = find_artist_mbid(artist)
         if mbid:
             detail_url = f"https://musicbrainz.org/ws/2/artist/{mbid}?inc=tags&fmt=json"
-            detail = requests.get(detail_url, headers=headers, timeout=30)
-            detail.raise_for_status()
+            with _MB_SEARCH_LOCK:
+                detail = requests.get(detail_url, headers=headers, timeout=30)
+                detail.raise_for_status()
+                _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
             mb_tags = detail.json().get("tags") or []
             tags = [
                 {"tag": t["name"], "weight": int(t.get("count") or 0)}
@@ -706,7 +708,6 @@ def fetch_and_cache_artist_genres(artist: str) -> None:
             ]
     except Exception as e:
         print(f"Error fetching MusicBrainz tags for {artist}: {e}")
-    _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO artist_genres (artist, tags, fetched_at) VALUES (?, ?, ?)",
@@ -968,11 +969,12 @@ def fetch_and_cache_artist_metadata(artist: str) -> None:
                 f"https://musicbrainz.org/ws/2/artist/{artist_mbid}"
                 "?inc=url-rels&fmt=json"
             )
-            rels_resp = requests.get(
-                rels_url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
-            )
-            rels_resp.raise_for_status()
-            _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
+            with _MB_SEARCH_LOCK:
+                rels_resp = requests.get(
+                    rels_url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT}, timeout=30
+                )
+                rels_resp.raise_for_status()
+                _time.sleep(MUSICBRAINZ_RATE_LIMIT_SECONDS)
             relations = rels_resp.json().get("relations") or []
             wiki_url = next(
                 (
@@ -1447,8 +1449,10 @@ def get_now_playing() -> dict[str, str] | None:
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     """Display main dashboard page."""
+    # get_now_playing does blocking I/O; keep it off the event loop
+    current_track = await run_in_threadpool(get_now_playing)
     return templates.TemplateResponse(
-        request, "index.html", {"current_track": get_now_playing()}
+        request, "index.html", {"current_track": current_track}
     )
 
 

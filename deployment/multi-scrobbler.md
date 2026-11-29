@@ -17,6 +17,7 @@ services:
     environment:
       - TZ=Europe/Oslo
       - MB_PRESETS=default,sensible,native
+      # - ADMIN_SETUP_PW=choose-a-password  # set once before first start, see below
       - BASE_URL=https://scrobble.eirik.re:9078 # set this when you open the UI from another machine
       - SPOTIFY_TRANSFORMS=musicbrainz
     volumes:
@@ -25,14 +26,31 @@ services:
 
 On a Linux host, run `id -u` and `id -g`, then set `user: "UID:GID"` so the container
 owns its config files. If you open the dashboard from another machine, set `BASE_URL` to
-the address you use in the browser.
+the address you use in the browser, with the right protocol (`https://scrobble.eirik.re`
+through a reverse proxy, no port) and no port when the proxy serves the normal ports.
+
+The image runs as a non-root user (UID 65532), even when Docker itself runs as root. The
+error message names the user. If you get `EACCES: permission denied, access '/config'`,
+the host directory is owned by root. Fix it, then start the container again:
+
+```bash
+chown -R 65532:65532 ./config
+docker compose up -d
+```
+
+Alternative: set `user: "UID:GID"` in the compose file to the owner of the host
+directory instead.
 
 ## Sources
 
 Configure in the web UI at port 9078, or in `config/config.json`:
 
-- **Spotify**: enter your client ID and secret in the Spotify source settings, then
-  grant the callback URL access. multi-scrobbler polls your listening history.
+- **Spotify**: create an app at https://developer.spotify.com (needs a Premium account)
+  and enter the client ID and secret in the Spotify source settings in the web UI.
+  Spotify rejects plain-HTTP redirect URIs, so set the app's Redirect URI and the
+  source's `redirectUri` to `https://scrobble.eirik.re/callback`. Note: ENV
+  configuration for a Spotify source also needs `SPOTIFY_ID` and `SPOTIFY_NAME`; the web
+  UI asks for no such extra fields, so the web UI is the easier path.
 - **Subsonic/Jellyfin/Plex**: point the source at your media server. TV apps and other
   clients that stream from your server get covered through it.
 
@@ -52,6 +70,21 @@ the transform for each source you use:
 - **ListenBrainz**: token from https://listenbrainz.org/settings/ and your ListenBrainz
   username.
 - **teal.fm**: log in through the atproto flow in the web UI.
+
+## Set an admin password
+
+If you open the dashboard from the internet (a public domain like `scrobble.eirik.re`),
+the dashboard shows a warning until you set a password. Two ways, from the upstream docs
+at /security/authentication/:
+
+1. **ENV (recommended for a public domain):** set `ADMIN_SETUP_PW` in the compose
+   environment before the first start. It is only used while the admin has no password,
+   and the instance ignores it afterwards. Then restart the container.
+2. **Dashboard:** open `/setup` and enter the setup token printed in the container logs.
+   A token is required when you connect from the internet.
+
+Change the username and password later in Settings -> Account. If you forget the
+password, set `ADMIN_RESET_PW` and restart, then remove it again.
 
 ## Checks before cut-over
 

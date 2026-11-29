@@ -8,6 +8,28 @@ For any file search or grep in the current git indexed directory use fff tools.
 Never run `git add` or `git commit` automatically. Always ask the user before staging or
 committing.
 
+### Commit Message Convention (Law 2)
+
+When suggesting a commit, name the files to stage and hand over the full commit message
+as a plain code block. The user copies it. Follow the NHN AI guideline ("De ti bud", Law
+2): AI contributions must show the agent and the model, both with version. Build the
+message this way:
+
+```
+<type>: <subject>
+
+Co-authored-by: pi (<model>)
+AI-Agent: pi/<agent version>
+AI-Model: <model>
+AI-Run-ID: <PI_SESSION_ID>
+```
+
+- `<model>` comes from the `PI_MODEL` environment variable at session start.
+- `<agent version>` comes from `pi --version`.
+- `<PI_SESSION_ID>` comes from the `PI_SESSION_ID` environment variable.
+- `Co-authored-by:` is the minimum. The `AI-Agent`, `AI-Model`, and `AI-Run-ID` trailers
+  make the contribution machine-readable.
+
 ## Project Overview
 
 **Lytter** is a music statistics web application built with FastAPI. It fetches and

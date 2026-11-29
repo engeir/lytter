@@ -41,7 +41,7 @@ docker run -d \
   ghcr.io/engeir/lytter:latest
 
 # Or specific version
-docker pull ghcr.io/engeir/lytter:2026.11.8
+docker pull ghcr.io/engeir/lytter:2026.11.9
 ```
 
 Or use docker compose:

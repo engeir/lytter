@@ -41,6 +41,28 @@ def test_db(tmp_path, monkeypatch):
                 PRIMARY KEY (artist, track)
             )
         """)
+        conn.execute("""
+            CREATE TABLE lyrics (
+                artist TEXT NOT NULL,
+                track TEXT NOT NULL,
+                lyrics TEXT,
+                fetched_at INTEGER NOT NULL,
+                PRIMARY KEY (artist, track)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE track_metadata (
+                artist TEXT NOT NULL,
+                track TEXT NOT NULL,
+                release_date TEXT,
+                popularity INTEGER,
+                album_art_url TEXT,
+                global_listeners INTEGER,
+                global_plays INTEGER,
+                fetched_at INTEGER NOT NULL,
+                PRIMARY KEY (artist, track)
+            )
+        """)
         now = int(time.time())
         raw_rows = [
             ("Radiohead", None, "OK Computer", None, "Paranoid Android", None, now - 120),

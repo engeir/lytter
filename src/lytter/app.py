@@ -78,6 +78,7 @@ DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
 LISTENBRAINZ_API_URL = "https://api.listenbrainz.org/1/user/{}/listens"
+LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 # shortcut: the algorithm name is a generated model name, recheck when ListenBrainz re-trains their similarity models
 LB_SIMILAR_ARTISTS_ALGORITHM = "session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30"
 DURATION_RETRY_DAYS = 30
@@ -634,29 +635,43 @@ def fetch_and_cache_durations(tracks: list[tuple[str, str, str | None]]) -> None
 
 
 def fetch_and_cache_lyrics(artist: str, track: str) -> None:
-    """Fetch lyrics for a track from Genius and cache in the database.
+    """Fetch lyrics for a track and cache the result.
 
-    Requires GENIUS_TOKEN environment variable. Stores NULL if not found so
-    the lookup is not retried until LYRICS_RETRY_DAYS have passed.
+    Tries LRCLIB first, which needs no token. Falls back to Genius when a
+    GENIUS_TOKEN exists. Stores NULL if no source finds lyrics, so the
+    lookup waits LYRICS_RETRY_DAYS before another try.
     """
-    genius_token = os.environ.get("GENIUS_TOKEN")
-    if not genius_token or _lyricsgenius is None:
-        return
-
     lyrics: str | None = None
     try:
-        genius = _lyricsgenius.Genius(
-            genius_token,
-            remove_section_headers=False,
-            skip_non_songs=True,
+        resp = requests.get(
+            LRCLIB_SEARCH_URL,
+            params={"artist_name": artist, "track_name": track},
+            headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+            timeout=10,
         )
-        song = genius.search_song(track, artist)
-        if song and song.lyrics:
-            # lyricsgenius appends "X Embed" at the end — strip it
-            raw = re.sub(r"\d*\s*Embed$", "", song.lyrics.strip()).strip()
-            lyrics = raw or None
+        if resp.status_code == 200:  # noqa: PLR2004
+            for item in resp.json() or []:
+                plain = (item.get("plainLyrics") or "").strip()
+                if plain:
+                    lyrics = plain
+                    break
     except Exception:
         pass
+
+    if lyrics is None and os.environ.get("GENIUS_TOKEN") and _lyricsgenius:
+        try:
+            genius = _lyricsgenius.Genius(
+                os.environ["GENIUS_TOKEN"],
+                remove_section_headers=False,
+                skip_non_songs=True,
+            )
+            song = genius.search_song(track, artist)
+            if song and song.lyrics:
+                # lyricsgenius appends "X Embed" at the end — strip it
+                raw = re.sub(r"\d*\s*Embed$", "", song.lyrics.strip()).strip()
+                lyrics = raw or None
+        except Exception:
+            pass
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO lyrics (artist, track, lyrics, fetched_at) VALUES (?, ?, ?, ?)",
@@ -2599,10 +2614,9 @@ async def song_stats(
             (artist_name, track_name),
         ).fetchone()
         if lyrics_row is None:
-            if os.environ.get("GENIUS_TOKEN"):
-                background_tasks.add_task(_bg, 
-                    fetch_and_cache_lyrics, artist_name, track_name
-                )
+            background_tasks.add_task(_bg, 
+                fetch_and_cache_lyrics, artist_name, track_name
+            )
             lyrics = None
             lyrics_fetched = False
         elif lyrics_row[0] is not None:
@@ -2617,10 +2631,9 @@ async def song_stats(
                     "DELETE FROM lyrics WHERE artist = ? AND track = ?",
                     (artist_name, track_name),
                 )
-                if os.environ.get("GENIUS_TOKEN"):
-                    background_tasks.add_task(_bg, 
-                        fetch_and_cache_lyrics, artist_name, track_name
-                    )
+                background_tasks.add_task(_bg, 
+                    fetch_and_cache_lyrics, artist_name, track_name
+                )
                 lyrics_fetched = False
 
         # Track metadata (release date, art, popularity, global stats)

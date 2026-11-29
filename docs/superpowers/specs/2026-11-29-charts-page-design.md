@@ -144,12 +144,10 @@ one colour. The tooltip shows the month, the plays, the mean, and the std.
 
 Count the plays per artist per month. Then take a running total.
 
-Pick a candidate pool. The pool is the top 30 artists by final total. A smaller pool
-keeps the frames small. This matches the genre race chart.
-
-For each month, take the top 10 artists of the pool by running total. Build one Plotly
-frame per month. Use `categoryorder="array"` with the frame order. Add a play button and
-a slider, as in the genre race chart.
+For each month, rank every artist by the cumulative play count up to that month. Take
+the top 10. An artist that led early and faded still shows in the early frames. Build
+one Plotly frame per month. Use `categoryorder="array"` with the frame order. Add a play
+button and a slider, as in the genre race chart.
 
 The reference has a cumulative mode and a rolling-window mode. The first release uses
 cumulative mode only.
@@ -174,8 +172,8 @@ Each endpoint stays below the one-second goal.
 
 ## Calls made in the builder check
 
-- The race chart candidate pool is the top 30 artists by final total. Each frame shows
-  the top 10 of the pool. This matches the genre race chart.
+- The race chart ranks every artist per month. Each frame shows the top 10. This matches
+  the reference site.
 - The race chart uses monthly frames. This matches the reference. The animation is long.
 - The palette is the genre palette.
 - The race frame duration is 900 ms.

@@ -175,14 +175,17 @@ def test_race_frames_accumulates():
     assert frames[1] == [("B", 11), ("A", 6)]
 
 
-def test_race_frames_pool_size():
-    """The pool keeps the artists with the highest final total."""
-    months = ["2020-01"]
-    counts = {"2020-01": {"a": 5, "b": 1, "c": 3}}
-    frames = charts.race_frames(
-        months, counts, {"a": "A", "b": "B", "c": "C"}, pool_size=2
-    )
-    assert frames[0] == [("A", 5), ("C", 3)]
+def test_race_frames_takes_the_top_n_each_month():
+    """An early leader shows even when later artists overtake it."""
+    months = ["2020-01", "2020-02"]
+    counts = {"2020-01": {"early": 50}, "2020-02": {}}
+    names = {"early": "Early"}
+    for i in range(40):
+        counts["2020-02"][f"late{i}"] = 100 - i
+        names[f"late{i}"] = f"Late {i}"
+    frames = charts.race_frames(months, counts, names, top_n=2)
+    assert frames[0][0] == ("Early", 50)
+    assert frames[1][0] == ("Late 0", 100)
 
 
 def test_race_frames_top_n():

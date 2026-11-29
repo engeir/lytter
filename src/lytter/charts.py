@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import math
 import sqlite3
+from operator import itemgetter
 from typing import cast
 
 import plotly.graph_objects as go
@@ -475,9 +476,12 @@ def race_frames(
     counts_by_month: dict[str, dict[str, int]],
     names: dict[str, str],
     top_n: int = 10,
-    pool_size: int = 30,
 ) -> list[list[tuple[str, int]]]:
-    """Build the cumulative running total per artist for each month.
+    """Build the top artists by running total for each month.
+
+    Each frame ranks every artist by its cumulative play count up to that
+    month. An artist that led early and faded still shows in the early
+    frames. A new artist enters at zero.
 
     Parameters
     ----------
@@ -489,8 +493,6 @@ def race_frames(
         Display name per artist key.
     top_n : int
         Artists shown in one frame.
-    pool_size : int
-        Artists kept in the candidate pool.
 
     Returns
     -------
@@ -502,17 +504,18 @@ def race_frames(
         return []
     keys = {key for month in months for key in counts_by_month.get(month, {})}
     running: dict[str, int] = dict.fromkeys(keys, 0)
-    cumulative: list[dict[str, int]] = []
+    frames: list[list[tuple[str, int]]] = []
     for month in months:
         for key, plays in counts_by_month.get(month, {}).items():
             running[key] += plays
-        cumulative.append(dict(running))
-    final = cumulative[-1]
-    pool = sorted(final, key=lambda key: final[key], reverse=True)[:pool_size]
-    frames: list[list[tuple[str, int]]] = []
-    for totals in cumulative:
-        ordered = sorted(pool, key=lambda key: totals.get(key, 0), reverse=True)[:top_n]
-        frames.append([(names.get(key, key), totals.get(key, 0)) for key in ordered])
+        ranked = sorted(running.items(), key=itemgetter(1), reverse=True)
+        frames.append(
+            [
+                (names.get(key, key), total)
+                for key, total in ranked[:top_n]
+                if total > 0
+            ]
+        )
     return frames
 
 
